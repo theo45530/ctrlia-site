@@ -1,0 +1,4858 @@
+<roblox version="4">
+  <Item class="ReplicatedStorage" referent="0">
+    <Properties>
+      <string name="Name">ReplicatedStorage</string>
+    </Properties>
+    <Item class="Folder" referent="1">
+      <Properties>
+        <string name="Name">Shared</string>
+      </Properties>
+      <Item class="Folder" referent="2">
+        <Properties>
+          <string name="Name">Config</string>
+        </Properties>
+        <Item class="ModuleScript" referent="3">
+          <Properties>
+            <string name="Name">BiomeConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- BiomeConfig — the biomes of Lumica. Each has a mood + accent, and (crucially)
+-- an evolution affinity: evolving a Lumi WHILE standing in a biome steers it down
+-- that biome's divergent path (see LumiConfig branches). This is the theorycraft
+-- hook — players discover "evolve X in the Deep to get the Abyssal form".
+
+local BiomeConfig = {}
+
+BiomeConfig.Order = {
+	"DawnMeadow", "AuroraTundra", "TheDeep", "CandyNebula", "EmberfallCanyon", "Dreamrift",
+}
+
+BiomeConfig.Biomes = {
+	DawnMeadow = {
+		id = "DawnMeadow", name = "Dawn Meadow", tag = "🌅 Dawn Meadow",
+		accent = Color3.fromRGB(255, 210, 130), ground = Color3.fromRGB(90, 78, 130),
+	},
+	AuroraTundra = {
+		id = "AuroraTundra", name = "Aurora Tundra", tag = "❄️ Aurora Tundra",
+		accent = Color3.fromRGB(150, 220, 255), ground = Color3.fromRGB(70, 90, 130),
+	},
+	TheDeep = {
+		id = "TheDeep", name = "The Deep", tag = "🌊 The Deep",
+		accent = Color3.fromRGB(120, 255, 220), ground = Color3.fromRGB(40, 60, 90),
+	},
+	CandyNebula = {
+		id = "CandyNebula", name = "Candy Nebula", tag = "🍬 Candy Nebula",
+		accent = Color3.fromRGB(255, 160, 220), ground = Color3.fromRGB(110, 70, 120),
+	},
+	EmberfallCanyon = {
+		id = "EmberfallCanyon", name = "Emberfall Canyon", tag = "🔥 Emberfall Canyon",
+		accent = Color3.fromRGB(255, 140, 90), ground = Color3.fromRGB(110, 60, 60),
+	},
+	Dreamrift = {
+		id = "Dreamrift", name = "The Dreamrift", tag = "🌀 The Dreamrift",
+		accent = Color3.fromRGB(190, 130, 255), ground = Color3.fromRGB(30, 24, 54),
+	},
+}
+
+BiomeConfig.Default = "DawnMeadow"
+
+function BiomeConfig.get(id: string): any
+	return BiomeConfig.Biomes[id] or BiomeConfig.Biomes[BiomeConfig.Default]
+end
+
+return BiomeConfig
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="4">
+          <Properties>
+            <string name="Name">EventConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- EventConfig — seasonal Dreamscapes + Dream Storms (staged spectacle).
+-- Dream Storms are periodic server-wide events: a luck surge + raining Dream Eggs.
+
+local EventConfig = {}
+
+-- Which seasonal Dreamscape is active is chosen by month here (simple + no admin
+-- panel needed for the MVP). Swap to a remote-config/DataStore flag for LiveOps.
+EventConfig.Seasons = {
+	Frostlight  = { months = { 12, 1, 2 },  accent = Color3.fromRGB(160, 220, 255), tag = "❄️ Frostlight" },
+	Bloomtide   = { months = { 3, 4, 5 },   accent = Color3.fromRGB(255, 170, 210), tag = "🌸 Bloomtide" },
+	Starfall    = { months = { 6, 7, 8 },   accent = Color3.fromRGB(255, 210, 120), tag = "🌟 Starfall" },
+	Hollowdream = { months = { 9, 10, 11 }, accent = Color3.fromRGB(180, 130, 255), tag = "🎃 Hollowdream" },
+}
+
+-- Dream Storm cadence (server-side scheduler).
+EventConfig.DreamStorm = {
+	IntervalSeconds = 20 * 60, -- a storm every ~20 minutes
+	DurationSeconds = 120,     -- lasts 2 minutes
+	LuckMultiplier = 3.0,      -- rare+ odds surge during the storm (transparent)
+	StardustMultiplier = 2.0,  -- tide surge too
+	AnnounceLeadSeconds = 30,  -- heads-up toast before it starts
+}
+
+function EventConfig.currentSeason(month: number): (string, any)
+	for name, s in pairs(EventConfig.Seasons) do
+		for _, m in ipairs(s.months) do
+			if m == month then
+				return name, s
+			end
+		end
+	end
+	return "Starfall", EventConfig.Seasons.Starfall
+end
+
+return EventConfig
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="5">
+          <Properties>
+            <string name="Name">GameConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- GameConfig — global tunables for the core loop.
+-- Tweak everything here first; the services read from this module.
+
+local GameConfig = {}
+
+-- ───────────────────────────────────────────────
+-- LIGHT TIDE (idle / offline Stardust generation)
+-- ───────────────────────────────────────────────
+GameConfig.LightTide = {
+	BasePerSecond = 0.75,       -- base Stardust/sec with one Spark-stage common Lumi
+	OfflineCapSeconds = 8 * 60 * 60, -- offline accrual capped at 8h (GDD)
+	OfflineEfficiency = 0.75,   -- offline tide at 75% of online — keeps the idle hook
+	                            -- strong while still rewarding active play (knob).
+	TickSeconds = 1.0,          -- server accrual tick
+}
+
+-- ───────────────────────────────────────────────
+-- GROWTH / EVOLUTION
+-- Stages: 1 Spark → 2 Glow → 3 Radiant → 4 Star
+-- Growth is gained by feeding; each stage needs a cumulative threshold.
+-- ───────────────────────────────────────────────
+GameConfig.Stages = { "Spark", "Glow", "Radiant", "Star" }
+
+-- Growth required to advance FROM a given stage TO the next.
+-- Index 1 = Spark→Glow, 2 = Glow→Radiant, 3 = Radiant→Star. Star is max.
+-- With Feed = +20 growth / 25 Stardust: 6 / 18 / 45 feeds  =  150 / 450 / 1125 ✨.
+GameConfig.GrowthToNext = { 120, 360, 900 }
+
+-- Stardust multiplier a Lumi contributes to Light Tide per stage.
+-- Steeper than linear so evolving is always the biggest lever on income.
+GameConfig.StageTideMultiplier = { 1.0, 1.8, 3.2, 6.0 }
+
+-- ───────────────────────────────────────────────
+-- FEEDING
+-- ───────────────────────────────────────────────
+GameConfig.Feed = {
+	StardustCost = 25,   -- cost per feed
+	GrowthPerFeed = 20,  -- growth granted per feed
+	CooldownSeconds = 0.5,
+}
+
+-- ───────────────────────────────────────────────
+-- HATCHING
+-- ───────────────────────────────────────────────
+GameConfig.Hatch = {
+	StardustCost = 150,        -- cost of a basic Dream Egg in Stardust
+	IncubationSeconds = 3,     -- basic incubation (Instant Grow / Triple Hatch shorten this later)
+	PityHatchCount = 10,       -- a 10-pack guarantees at least one Rare+ (anti-frustration)
+}
+
+-- ───────────────────────────────────────────────
+-- ISLAND RADIANCE
+-- Drives how transformed the player's island looks. Tiers 0..N.
+-- Computed from the player's best Lumi (stage * rarity weight).
+-- ───────────────────────────────────────────────
+GameConfig.Island = {
+	-- radiance score thresholds → visual tier
+	TierThresholds = { 0, 5, 12, 25, 45, 80 },
+}
+
+-- ───────────────────────────────────────────────
+-- SAVING
+-- ───────────────────────────────────────────────
+GameConfig.Save = {
+	AutosaveSeconds = 60,
+	DataStoreName = "RaiseAStar_Profiles_v1",
+	KeyPrefix = "player_",
+}
+
+return GameConfig
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="6">
+          <Properties>
+            <string name="Name">LumiConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- LumiConfig — the Lumi species + their DIVERGENT evolution trees.
+--   Stages 1–2 (Spark→Glow) are a shared line.
+--   At stage 3 the Lumi BRANCHES: which path it takes depends on the biome the
+--   player is standing in when it evolves (LumiConfig.branchForBiome), falling
+--   back to the species' default branch. Each branch has its own stage-3/4 names
+--   and a small tide bonus — so where you raise a Lumi changes what it becomes.
+
+export type Branch = {
+	id: string,
+	biome: string,       -- biome that steers a Lumi onto this path
+	stages: { [number]: string }, -- stage 3 & 4 display names
+	tideBonus: number,   -- multiplier applied at stage >= 3 on this path
+}
+
+export type Species = {
+	id: string,
+	name: string,
+	biome: string,           -- origin biome
+	line: { string },        -- stage 1 & 2 names (shared)
+	branches: { [string]: Branch },
+	defaultBranch: string,
+	pickWeight: number,
+}
+
+local LumiConfig = {}
+
+LumiConfig.Species = {
+	Twinkle = {
+		id = "Twinkle", name = "Twinkle", biome = "DawnMeadow",
+		line = { "Twinkle", "Twinkleling" },
+		branches = {
+			Radiant = { id = "Radiant", biome = "DawnMeadow", stages = { [3] = "Twinklora", [4] = "Twinklestar" }, tideBonus = 1.0 },
+			Prism   = { id = "Prism",   biome = "CandyNebula", stages = { [3] = "Twinkleprism", [4] = "Prismstar" }, tideBonus = 1.12 },
+		},
+		defaultBranch = "Radiant", pickWeight = 100,
+	},
+	Pebbleglow = {
+		id = "Pebbleglow", name = "Pebbleglow", biome = "DawnMeadow",
+		line = { "Pebbleglow", "Pebblelume" },
+		branches = {
+			Terra = { id = "Terra", biome = "DawnMeadow", stages = { [3] = "Pebblora", [4] = "Pebblestar" }, tideBonus = 1.0 },
+			Ember = { id = "Ember", biome = "EmberfallCanyon", stages = { [3] = "Pebblember", [4] = "Emberstone" }, tideBonus = 1.12 },
+		},
+		defaultBranch = "Terra", pickWeight = 80,
+	},
+	Frostwisp = {
+		id = "Frostwisp", name = "Frostwisp", biome = "AuroraTundra",
+		line = { "Frostwisp", "Frostglow" },
+		branches = {
+			Glacial  = { id = "Glacial",  biome = "AuroraTundra", stages = { [3] = "Glacira", [4] = "Auroris" }, tideBonus = 1.15 },
+			Spectral = { id = "Spectral", biome = "TheDeep", stages = { [3] = "Frostshade", [4] = "Spectrifrost" }, tideBonus = 1.15 },
+		},
+		defaultBranch = "Glacial", pickWeight = 55,
+	},
+	Deepling = {
+		id = "Deepling", name = "Deepling", biome = "TheDeep",
+		line = { "Deepling", "Glowling" },
+		branches = {
+			Abyssal = { id = "Abyssal", biome = "TheDeep", stages = { [3] = "Abyssa", [4] = "Spectross" }, tideBonus = 1.18 },
+			Sugar   = { id = "Sugar",   biome = "CandyNebula", stages = { [3] = "Sugarling", [4] = "Nebustar" }, tideBonus = 1.1 },
+		},
+		defaultBranch = "Abyssal", pickWeight = 45,
+	},
+	Cottoncloud = {
+		id = "Cottoncloud", name = "Cottoncloud", biome = "CandyNebula",
+		line = { "Cottoncloud", "Sugarpuff" },
+		branches = {
+			Prism = { id = "Prism", biome = "CandyNebula", stages = { [3] = "Prismara", [4] = "Nebustar" }, tideBonus = 1.12 },
+			Frost = { id = "Frost", biome = "AuroraTundra", stages = { [3] = "Frostpuff", [4] = "Glacloud" }, tideBonus = 1.15 },
+		},
+		defaultBranch = "Prism", pickWeight = 35,
+	},
+	Emberkit = {
+		id = "Emberkit", name = "Emberkit", biome = "EmberfallCanyon",
+		line = { "Emberkit", "Cinderglow" },
+		branches = {
+			Ember   = { id = "Ember",   biome = "EmberfallCanyon", stages = { [3] = "Pyrara", [4] = "Emberstar" }, tideBonus = 1.2 },
+			Eclipse = { id = "Eclipse", biome = "Dreamrift", stages = { [3] = "Umbrakit", [4] = "Eclipsis" }, tideBonus = 1.3 },
+		},
+		defaultBranch = "Ember", pickWeight = 25,
+	},
+	Mistling = {
+		id = "Mistling", name = "Mistling", biome = "AuroraTundra",
+		line = { "Mistling", "Mistglow" },
+		branches = {
+			Glacial = { id = "Glacial", biome = "AuroraTundra", stages = { [3] = "Mistira", [4] = "Auromyst" }, tideBonus = 1.15 },
+			Abyssal = { id = "Abyssal", biome = "TheDeep", stages = { [3] = "Mistshade", [4] = "Deepmyst" }, tideBonus = 1.18 },
+		},
+		defaultBranch = "Glacial", pickWeight = 30,
+	},
+	Glimmerfin = {
+		id = "Glimmerfin", name = "Glimmerfin", biome = "TheDeep",
+		line = { "Glimmerfin", "Glimmerglow" },
+		branches = {
+			Abyssal = { id = "Abyssal", biome = "TheDeep", stages = { [3] = "Glimmera", [4] = "Abyssfin" }, tideBonus = 1.18 },
+			Prism   = { id = "Prism",   biome = "CandyNebula", stages = { [3] = "Glimprism", [4] = "Prismfin" }, tideBonus = 1.12 },
+		},
+		defaultBranch = "Abyssal", pickWeight = 20,
+	},
+}
+
+LumiConfig.StarterSpecies = "Twinkle"
+
+LumiConfig.PickList = {} -- flattened for weighted pick
+for id, s in pairs(LumiConfig.Species) do
+	table.insert(LumiConfig.PickList, { id = id, weight = s.pickWeight })
+end
+
+function LumiConfig.get(id: string): Species
+	local s = LumiConfig.Species[id]
+	assert(s, "Unknown species id: " .. tostring(id))
+	return s
+end
+
+-- The branch a Lumi is on (defaulting when path unset / invalid).
+function LumiConfig.branch(speciesId: string, path: string?): Branch
+	local s = LumiConfig.get(speciesId)
+	local b = (path and s.branches[path]) or s.branches[s.defaultBranch]
+	return b
+end
+
+-- Which path a biome steers this species onto (nil if the biome has no branch).
+function LumiConfig.branchForBiome(speciesId: string, biomeId: string): string?
+	local s = LumiConfig.get(speciesId)
+	for pathId, b in pairs(s.branches) do
+		if b.biome == biomeId then
+			return pathId
+		end
+	end
+	return nil
+end
+
+-- Display name for a Lumi at a given stage (1..4) on a given path.
+function LumiConfig.displayName(speciesId: string, stage: number, path: string?): string
+	local s = LumiConfig.get(speciesId)
+	stage = math.clamp(stage, 1, 4)
+	if stage <= 2 then
+		return s.line[stage]
+	end
+	return LumiConfig.branch(speciesId, path).stages[stage]
+end
+
+-- Tide bonus from the chosen branch (only applies once branched, stage >= 3).
+function LumiConfig.tideBonus(speciesId: string, stage: number, path: string?): number
+	if stage < 3 then
+		return 1.0
+	end
+	return LumiConfig.branch(speciesId, path).tideBonus
+end
+
+return LumiConfig
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="7">
+          <Properties>
+            <string name="Name">MutationConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- MutationConfig — optional mutation rolled on hatch, independent of rarity.
+-- Mutations stack a multiplier and a visual flair. Odds are transparent (GDD: show odds).
+
+export type Mutation = {
+	id: string,
+	name: string,
+	chance: number,        -- probability 0..1, rolled independently after rarity
+	tideMultiplier: number,
+	tint: Color3?,
+}
+
+local MutationConfig = {}
+
+-- Rolled in order; first hit wins (rarest checked first so it isn't masked).
+MutationConfig.RollOrder = { "Galaxy", "Glitched", "Golden", "Frost", "None" }
+
+MutationConfig.Mutations = {
+	None    = { id = "None",    name = "",         chance = 1.00, tideMultiplier = 1.0, tint = nil },
+	Frost   = { id = "Frost",   name = "Frost",    chance = 0.08, tideMultiplier = 1.5, tint = Color3.fromRGB(160, 220, 255) },
+	Golden  = { id = "Golden",  name = "Golden",   chance = 0.03, tideMultiplier = 2.0, tint = Color3.fromRGB(255, 215, 90) },
+	Glitched= { id = "Glitched",name = "Glitched", chance = 0.008, tideMultiplier = 3.0, tint = Color3.fromRGB(120, 255, 200) },
+	Galaxy  = { id = "Galaxy",  name = "Galaxy",   chance = 0.002, tideMultiplier = 5.0, tint = Color3.fromRGB(180, 120, 255) },
+}
+
+function MutationConfig.get(id: string): Mutation
+	return MutationConfig.Mutations[id] or MutationConfig.Mutations.None
+end
+
+return MutationConfig
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="8">
+          <Properties>
+            <string name="Name">ProgressionConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- ProgressionConfig — Dawn Gift (daily), Daily Dreams (quests), Ascend (prestige),
+-- release values, and redeem codes. All server-validated.
+
+local ProgressionConfig = {}
+
+-- ───────────────────────────────────────────────
+-- DAWN GIFT (daily login). Streak SOFTENS on a miss (GDD: no toxic nuke).
+-- ───────────────────────────────────────────────
+ProgressionConfig.DawnGift = {
+	-- escalating 7-day cycle, then it loops on the last tier
+	Rewards = {
+		{ stardust = 250 },
+		{ stardust = 400 },
+		{ stardust = 600 },
+		{ stardust = 900, luckBoostMins = 15 },
+		{ stardust = 1300 },
+		{ stardust = 1800 },
+		{ stardust = 3000, premiumEgg = 1 }, -- day 7 payoff
+	},
+	-- on a missed day the streak drops by this many days instead of resetting to 0
+	MissSoftenDrop = 2,
+	StreakStarEvery = 7, -- cosmetic streak milestone cadence
+}
+
+-- ───────────────────────────────────────────────
+-- DAILY DREAMS (3 quests/day). Progress is visible (no pure-RNG frustration).
+-- Pool is sampled each day; each quest grants Stardust + a progress token.
+-- ───────────────────────────────────────────────
+ProgressionConfig.QuestCount = 3
+ProgressionConfig.QuestPool = {
+	{ id = "hatch3",   text = "Hatch 3 Dream Eggs",        metric = "hatches",    goal = 3,  stardust = 300, tokens = 1 },
+	{ id = "feed10",   text = "Feed your Lumi 10 times",   metric = "feeds",      goal = 10, stardust = 250, tokens = 1 },
+	{ id = "collect5", text = "Collect the Light Tide 5×", metric = "collects",   goal = 5,  stardust = 200, tokens = 1 },
+	{ id = "evolve1",  text = "Evolve a Lumi once",        metric = "evolutions", goal = 1,  stardust = 400, tokens = 2 },
+	{ id = "rare1",    text = "Hatch a Rare or better",    metric = "rareHatches",goal = 1,  stardust = 500, tokens = 2 },
+}
+-- what tokens buy: a weekly limited cosmetic track (guaranteed progress)
+ProgressionConfig.TokenReward = { at = 15, cosmetic = "DreamweaverTrail" }
+
+-- ───────────────────────────────────────────────
+-- ASCEND (prestige). Enshrine a maxed (Star-stage) Lumi into your Night Sky for
+-- a PERMANENT account-wide Stardust multiplier. You immortalize, you don't lose.
+-- ───────────────────────────────────────────────
+ProgressionConfig.Ascend = {
+	RequireStage = 4, -- must be Star stage
+	-- multiplier added per enshrined Lumi, weighted by its rarity radiance
+	MultPerRadiance = 0.01,  -- e.g. radiance 32 (Secret Star) => +0.32x
+	BaseMultPerStar = 0.05,  -- flat bonus per enshrined star
+}
+
+-- ───────────────────────────────────────────────
+-- RELEASE (recycle a Lumi you don't want into Stardust).
+-- ───────────────────────────────────────────────
+ProgressionConfig.Release = {
+	-- refund = base * rarityRadiance * stage
+	BasePerRadiance = 15,
+}
+
+-- ───────────────────────────────────────────────
+-- REDEEM CODES (launch/marketing). Add/rotate freely; server validates + dedupes.
+-- ───────────────────────────────────────────────
+ProgressionConfig.Codes = {
+	STARFALL     = { stardust = 1000 },
+	WELCOME      = { stardust = 500 },
+	TWINKLE      = { stardust = 250, luckBoostMins = 10 },
+	LUMICA1M     = { stardust = 2000, premiumEgg = 1 }, -- e.g. "1M visits" code
+}
+
+return ProgressionConfig
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="9">
+          <Properties>
+            <string name="Name">RarityConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- RarityConfig — rarity tiers, hatch weights, glow colors, Starbloom intensity.
+-- Glow color codes rarity (GDD): white/blue common → purple rare → gold epic → rainbow/galaxy secret.
+
+export type Rarity = {
+	id: string,
+	name: string,
+	weight: number,        -- relative hatch weight (higher = more common)
+	color: Color3,         -- signature glow color
+	tideMultiplier: number, -- Stardust contribution multiplier
+	radianceWeight: number, -- how much island radiance this rarity adds
+	starbloomTier: number,  -- 1..5, drives reveal cinematic + stinger scale
+	isRarePlus: boolean,    -- counts toward pity
+}
+
+local RarityConfig = {}
+
+-- Ordered from most common to rarest. `weight` only matters relative to others.
+RarityConfig.Order = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Secret" }
+
+RarityConfig.Tiers = {
+	Common = {
+		id = "Common", name = "Common",
+		weight = 1000, color = Color3.fromRGB(210, 235, 255),
+		tideMultiplier = 1.0, radianceWeight = 1, starbloomTier = 1, isRarePlus = false,
+	},
+	Uncommon = {
+		id = "Uncommon", name = "Uncommon",
+		weight = 420, color = Color3.fromRGB(120, 230, 180),
+		tideMultiplier = 1.4, radianceWeight = 2, starbloomTier = 1, isRarePlus = false,
+	},
+	Rare = {
+		id = "Rare", name = "Rare",
+		weight = 120, color = Color3.fromRGB(170, 120, 255),
+		tideMultiplier = 2.2, radianceWeight = 4, starbloomTier = 2, isRarePlus = true,
+	},
+	Epic = {
+		id = "Epic", name = "Epic",
+		weight = 32, color = Color3.fromRGB(255, 200, 80),
+		tideMultiplier = 3.6, radianceWeight = 8, starbloomTier = 3, isRarePlus = true,
+	},
+	Legendary = {
+		id = "Legendary", name = "Legendary",
+		weight = 7, color = Color3.fromRGB(255, 120, 160),
+		tideMultiplier = 6.0, radianceWeight = 16, starbloomTier = 4, isRarePlus = true,
+	},
+	Secret = {
+		id = "Secret", name = "Secret",
+		weight = 1, color = Color3.fromRGB(120, 255, 255), -- shimmer handled client-side (rainbow/galaxy)
+		tideMultiplier = 10.0, radianceWeight = 32, starbloomTier = 5, isRarePlus = true,
+	},
+}
+
+function RarityConfig.get(id: string): Rarity
+	local tier = RarityConfig.Tiers[id]
+	assert(tier, "Unknown rarity id: " .. tostring(id))
+	return tier
+end
+
+return RarityConfig
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="10">
+          <Properties>
+            <string name="Name">ShopConfig</string>
+            <string name="Source"><![CDATA[--!strict
+-- ShopConfig — game passes (permanent) and developer products (consumable).
+--
+-- IMPORTANT: replace every `id = 0` with the real asset id from your Creator
+-- Dashboard once you've created the pass/product in Roblox. Prices are read
+-- LIVE via MarketplaceService:GetProductInfo (regional pricing) — never hardcode
+-- the Robux amount in the UI. The `r` field below is only a design reference.
+
+local ShopConfig = {}
+
+-- ───────────────────────────────────────────────
+-- GAME PASSES (permanent — the LTV layer)
+-- effects are applied account-wide by MonetizationService.
+-- ───────────────────────────────────────────────
+ShopConfig.GamePasses = {
+	DreamerVIP = {
+		key = "DreamerVIP",
+		id = 0, -- TODO: real Game Pass id
+		name = "Dreamer's Pass (VIP)",
+		refRobux = 499,
+		effects = { stardustMult = 1.25, dailyBonusEgg = true, vipTag = true },
+	},
+	DoubleStardust = {
+		key = "DoubleStardust",
+		id = 0, -- TODO
+		name = "x2 Stardust",
+		refRobux = 199,
+		effects = { stardustMult = 2.0 },
+	},
+	LuckyHatch = {
+		key = "LuckyHatch",
+		id = 0, -- TODO
+		name = "Lucky Hatch",
+		refRobux = 299,
+		effects = { luckMult = 2.0 }, -- boosts rare+ odds (transparent, shown in UI)
+	},
+	AutoCollect = {
+		key = "AutoCollect",
+		id = 0, -- TODO
+		name = "Auto-Collect",
+		refRobux = 149,
+		effects = { autoCollect = true },
+	},
+}
+
+-- ───────────────────────────────────────────────
+-- DEVELOPER PRODUCTS (consumable — tiered, repeat purchase)
+-- Granted in MonetizationService.ProcessReceipt (idempotent).
+-- ───────────────────────────────────────────────
+ShopConfig.Products = {
+	StardustS = {
+		key = "StardustS",
+		id = 0, -- TODO: real Developer Product id
+		name = "Stardust Pouch",
+		refRobux = 100,
+		grant = { stardust = 1000 },
+	},
+	StardustM = {
+		key = "StardustM",
+		id = 0, -- TODO
+		name = "Stardust Bag (+10%)",
+		refRobux = 400,
+		grant = { stardust = 4400 },
+	},
+	StardustL = {
+		key = "StardustL",
+		id = 0, -- TODO
+		name = "Stardust Chest (+25%)",
+		refRobux = 800,
+		grant = { stardust = 10000 },
+	},
+	PremiumEgg = {
+		key = "PremiumEgg",
+		id = 0, -- TODO
+		name = "Premium Dream Egg",
+		refRobux = 75,
+		grant = { premiumHatch = 1 }, -- better odds, shown in UI
+	},
+}
+
+-- Reverse lookup: productId -> product def (built at runtime since ids start at 0)
+function ShopConfig.productById(productId: number)
+	for _, p in pairs(ShopConfig.Products) do
+		if p.id == productId then
+			return p
+		end
+	end
+	return nil
+end
+
+return ShopConfig
+]]></string>
+          </Properties>
+        </Item>
+      </Item>
+      <Item class="ModuleScript" referent="11">
+        <Properties>
+          <string name="Name">Remotes</string>
+          <string name="Source"><![CDATA[--!strict
+-- Remotes — single source of truth for the client/server network surface.
+-- The server calls Remotes.init() once to create the instances; both sides use
+-- Remotes.event(name) / Remotes.func(name) to fetch them safely.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Remotes = {}
+
+local FOLDER_NAME = "RaiseAStarRemotes"
+
+-- Declared surface. Keep this list authoritative.
+Remotes.Events = {
+	-- server → client
+	"ProfileUpdated",   -- full/partial profile sync payload
+	"StarbloomReveal",  -- play the evolution cinematic { species, rarity, mutation, stage, tier }
+	"AscendReveal",     -- play the Ascend/enshrine cinematic
+	"IslandTier",       -- set island visual tier { tier }
+	"Toast",            -- lightweight client notification { text }
+	"DreamStorm",       -- server-wide event broadcast { active, endsAt }
+	"Codex",            -- collection/constellation sync { discovered, completion }
+	-- client → server
+	"CollectTide",      -- collect accumulated Light Tide
+}
+
+Remotes.Functions = {
+	"Hatch",        -- (count?) -> { lumis = {...} }
+	"FeedLumi",     -- (uid) -> { ok }
+	"EquipLumi",    -- (uid) -> { ok }
+	"ReleaseLumi",  -- (uid) -> { ok, stardust } (recycle a Lumi for Stardust)
+	"AscendLumi",   -- (uid) -> enshrine a maxed Lumi for a permanent multiplier
+	"GetProfile",   -- () -> profile snapshot
+	"PromptPurchase", -- (kind, key) -> server triggers MarketplaceService prompt
+	"GetShopInfo",  -- () -> live prices via GetProductInfo
+	"ClaimDawnGift", -- () -> { ok, reward, streak }
+	"GetDawnGift",  -- () -> { canClaim, streak, nextIndex }
+	"GetQuests",    -- () -> { day, quests }
+	"ClaimQuest",   -- (index) -> { ok, reward }
+	"RedeemCode",   -- (code) -> { ok, reward, reason }
+	"GetLeaderboard", -- (boardKey) -> sorted entries
+	-- trading
+	"TradeRequest", -- (targetUserId) -> { ok }
+	"TradeRespond", -- (accept) -> { ok }
+	"TradeOffer",   -- (uidList) -> { ok } set your offered Lumi
+	"TradeConfirm", -- (confirmed) -> { ok }
+	"TradeCancel",  -- () -> { ok }
+}
+
+local function folder(): Folder
+	local f = ReplicatedStorage:FindFirstChild(FOLDER_NAME)
+	if not f then
+		if RunService:IsServer() then
+			f = Instance.new("Folder")
+			f.Name = FOLDER_NAME
+			f.Parent = ReplicatedStorage
+		else
+			f = ReplicatedStorage:WaitForChild(FOLDER_NAME, 30)
+		end
+	end
+	return f :: Folder
+end
+
+-- Server-only: create every remote instance up front.
+function Remotes.init()
+	assert(RunService:IsServer(), "Remotes.init() must run on the server")
+	local f = folder()
+	for _, name in ipairs(Remotes.Events) do
+		if not f:FindFirstChild(name) then
+			local r = Instance.new("RemoteEvent")
+			r.Name = name
+			r.Parent = f
+		end
+	end
+	for _, name in ipairs(Remotes.Functions) do
+		if not f:FindFirstChild(name) then
+			local r = Instance.new("RemoteFunction")
+			r.Name = name
+			r.Parent = f
+		end
+	end
+end
+
+function Remotes.event(name: string): RemoteEvent
+	local f = folder()
+	local r = f:FindFirstChild(name)
+	if not r and RunService:IsClient() then
+		r = f:WaitForChild(name, 30)
+	end
+	return r :: RemoteEvent
+end
+
+function Remotes.func(name: string): RemoteFunction
+	local f = folder()
+	local r = f:FindFirstChild(name)
+	if not r and RunService:IsClient() then
+		r = f:WaitForChild(name, 30)
+	end
+	return r :: RemoteFunction
+end
+
+return Remotes
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="12">
+        <Properties>
+          <string name="Name">Util</string>
+          <string name="Source"><![CDATA[--!strict
+-- Util — small pure helpers shared by client and server.
+
+local Util = {}
+
+-- Weighted random pick. `entries` is an array of { id = any, weight = number }.
+-- `rng` optional Random for determinism/testing. Returns the chosen id.
+function Util.weightedPick(entries: { { id: any, weight: number } }, rng: Random?): any
+	local total = 0
+	for _, e in ipairs(entries) do
+		total += e.weight
+	end
+	if total <= 0 then
+		return entries[1] and entries[1].id or nil
+	end
+	local roll = (rng and rng:NextNumber() or math.random()) * total
+	local acc = 0
+	for _, e in ipairs(entries) do
+		acc += e.weight
+		if roll <= acc then
+			return e.id
+		end
+	end
+	return entries[#entries].id
+end
+
+-- Format a number for UI: 1234567 -> "1.23M".
+function Util.abbreviate(n: number): string
+	local abs = math.abs(n)
+	local sign = n < 0 and "-" or ""
+	local units = { { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }
+	for _, u in ipairs(units) do
+		if abs >= u[1] then
+			return string.format("%s%.2f%s", sign, abs / u[1], u[2])
+		end
+	end
+	return sign .. tostring(math.floor(abs + 0.5))
+end
+
+-- UTC day index — used by daily systems (Dawn Gift, Daily Dreams) so "a day"
+-- means a calendar day boundary, not a rolling 24h window.
+function Util.dayNumber(t: number?): number
+	return math.floor((t or os.time()) / 86400)
+end
+
+-- Shallow-ish deep copy for plain data tables (no cycles, no instances).
+function Util.deepCopy<T>(t: T): T
+	if typeof(t) ~= "table" then
+		return t
+	end
+	local out = {}
+	for k, v in pairs(t :: any) do
+		out[k] = Util.deepCopy(v)
+	end
+	return (out :: any) :: T
+end
+
+return Util
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="ServerScriptService" referent="13">
+    <Properties>
+      <string name="Name">ServerScriptService</string>
+    </Properties>
+    <Item class="Script" referent="14">
+      <Properties>
+        <string name="Name">Server</string>
+        <token name="RunContext">0</token>
+        <string name="Source"><![CDATA[--!strict
+-- Server bootstrap. Owns the lifecycle: creates remotes, starts every service,
+-- injects cross-service resolvers (to avoid require cycles), builds the world,
+-- and handles each player's join sequence.
+
+local Players = game:GetService("Players")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+
+-- core
+local PlayerData = require(script.PlayerDataService)
+local StardustService = require(script.StardustService)
+local HatchService = require(script.HatchService)
+local EvolutionService = require(script.EvolutionService)
+local IslandService = require(script.IslandService)
+local MonetizationService = require(script.MonetizationService)
+-- progression / liveops
+local QuestService = require(script.QuestService)
+local DailyRewardService = require(script.DailyRewardService)
+local CollectionService = require(script.CollectionService)
+local AscendService = require(script.AscendService)
+local CodeService = require(script.CodeService)
+local LeaderboardService = require(script.LeaderboardService)
+local TradeService = require(script.TradeService)
+local EventService = require(script.EventService)
+local BiomeService = require(script.BiomeService)
+local Multipliers = require(script.Multipliers)
+local WorldBuilder = require(script.WorldBuilder)
+
+-- 1) network surface must exist before clients ask for it
+Remotes.init()
+
+-- 2) start services
+PlayerData.start()
+StardustService.start()
+HatchService.start()
+EvolutionService.start()
+MonetizationService.start()
+QuestService.start()
+DailyRewardService.start()
+AscendService.start()
+CodeService.start()
+LeaderboardService.start()
+TradeService.start()
+EventService.start()
+BiomeService.start()
+
+-- 3) inject cross-service resolvers/hooks (kept out of requires to avoid cycles)
+StardustService.setMultiplierResolver(Multipliers.stardust)
+StardustService.setAutoCollectResolver(Multipliers.autoCollect)
+StardustService.setCollectHook(function(player)
+	QuestService.bump(player, "collects", 1)
+end)
+HatchService.setLuckResolver(Multipliers.luck)
+
+-- 4) build the world
+WorldBuilder.build()
+
+-- 5) full snapshot on demand
+Remotes.func("GetProfile").OnServerInvoke = function(player)
+	local profile = PlayerData.get(player)
+	if not profile then
+		return nil
+	end
+	return {
+		stardust = profile.stardust,
+		lumis = profile.lumis,
+		equipped = profile.equipped,
+		islandTier = profile.islandTier,
+		stats = profile.stats,
+		dawnGift = profile.dawnGift,
+		quests = profile.quests,
+		ascend = profile.ascend,
+		cosmetics = profile.cosmetics,
+		pendingEggs = profile.pendingEggs,
+		tidePool = StardustService.getPool(player),
+	}
+end
+
+-- 6) per-player join sequence
+local function onPlayerAdded(player: Player)
+	PlayerData.load(player)
+	MonetizationService.onJoin(player)   -- resolve pass ownership first…
+	StardustService.applyOffline(player) -- …so offline tide uses the right multiplier
+	IslandService.push(player)
+	QuestService.ensureDaily(player)
+	CollectionService.sync(player)
+
+	local profile = PlayerData.get(player)
+	if profile then
+		Remotes.event("ProfileUpdated"):FireClient(player, {
+			stardust = profile.stardust,
+			lumis = profile.lumis,
+			equipped = profile.equipped,
+			stats = profile.stats,
+			dawnGift = profile.dawnGift,
+			quests = profile.quests,
+			ascend = profile.ascend,
+			cosmetics = profile.cosmetics,
+			pendingEggs = profile.pendingEggs,
+			tidePool = StardustService.getPool(player),
+		})
+	end
+
+	-- current Dream Storm state
+	Remotes.event("DreamStorm"):FireClient(player, {
+		active = EventService.isStorm(),
+		season = EventService.currentSeasonTag(),
+	})
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in ipairs(Players:GetPlayers()) do
+	task.spawn(onPlayerAdded, player)
+end
+
+print("[RaiseAStar] Server ready 🌟  (" .. #Players:GetPlayers() .. " players)")
+]]></string>
+      </Properties>
+      <Item class="ModuleScript" referent="15">
+        <Properties>
+          <string name="Name">AscendService</string>
+          <string name="Source"><![CDATA[--!strict
+-- AscendService — prestige, reimagined as "enshrine". A Star-stage Lumi can be
+-- immortalized into your Night Sky for a PERMANENT account-wide Stardust
+-- multiplier. You don't lose the Lumi to a reset — you turn it into a star and a
+-- flex. The multiplier scales with the Lumi's rarity radiance.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local ProgressionConfig = require(Shared.Config.ProgressionConfig)
+local RarityConfig = require(Shared.Config.RarityConfig)
+local LumiConfig = require(Shared.Config.LumiConfig)
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local LumiMath = require(Server.LumiMath)
+local IslandService = require(Server.IslandService)
+
+local AscendService = {}
+
+function AscendService.multiplier(player: Player): number
+	local profile = PlayerData.get(player)
+	return profile and profile.ascend.multiplier or 1.0
+end
+
+local function recomputeMultiplier(profile: any)
+	local cfg = ProgressionConfig.Ascend
+	local m = 1.0
+	for _, star in ipairs(profile.ascend.stars) do
+		m += cfg.BaseMultPerStar + (star.radiance or 0) * cfg.MultPerRadiance
+	end
+	profile.ascend.multiplier = m
+end
+
+function AscendService.ascend(player: Player, uid: string): any
+	local profile = PlayerData.get(player)
+	if not profile then return { ok = false } end
+	local lumi = profile.lumis[uid]
+	if not lumi then return { ok = false, reason = "no_lumi" } end
+	if lumi.stage < ProgressionConfig.Ascend.RequireStage then
+		return { ok = false, reason = "not_max_stage" }
+	end
+
+	local rarity = RarityConfig.get(lumi.rarity)
+	local radiance = LumiMath.radiance(lumi)
+
+	-- enshrine: record the star, remove the living Lumi
+	table.insert(profile.ascend.stars, {
+		species = lumi.species,
+		rarity = lumi.rarity,
+		mutation = lumi.mutation,
+		radiance = radiance,
+		name = LumiConfig.displayName(lumi.species, lumi.stage, lumi.path),
+		at = os.time(),
+	})
+	profile.ascend.count += 1
+	profile.lumis[uid] = nil
+	if profile.equipped == uid then
+		-- re-equip any remaining Lumi
+		profile.equipped = next(profile.lumis)
+	end
+	recomputeMultiplier(profile)
+	PlayerData.markDirty(player)
+
+	-- reveal cinematic + resync
+	Remotes.event("AscendReveal"):FireClient(player, {
+		name = LumiConfig.displayName(lumi.species, lumi.stage, lumi.path),
+		rarity = lumi.rarity,
+		colorR = rarity.color.R, colorG = rarity.color.G, colorB = rarity.color.B,
+		multiplier = profile.ascend.multiplier,
+		starCount = profile.ascend.count,
+	})
+	Remotes.event("ProfileUpdated"):FireClient(player, {
+		lumis = profile.lumis,
+		equipped = profile.equipped,
+		ascend = profile.ascend,
+	})
+	IslandService.recompute(player)
+	return { ok = true, multiplier = profile.ascend.multiplier }
+end
+
+function AscendService.start()
+	Remotes.func("AscendLumi").OnServerInvoke = function(player, uid)
+		return AscendService.ascend(player, tostring(uid))
+	end
+end
+
+return AscendService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="16">
+        <Properties>
+          <string name="Name">BiomeService</string>
+          <string name="Source"><![CDATA[--!strict
+-- BiomeService — tracks which biome each player is currently in (set by walking
+-- onto a biome zone in the world). EvolutionService reads this to steer divergent
+-- evolutions. Purely session state; defaults to Dawn Meadow.
+
+local Players = game:GetService("Players")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local BiomeConfig = require(Shared.Config.BiomeConfig)
+local Remotes = require(Shared.Remotes)
+
+local BiomeService = {}
+
+local current: { [number]: string } = {}
+
+function BiomeService.getBiome(player: Player): string
+	return current[player.UserId] or BiomeConfig.Default
+end
+
+function BiomeService.setBiome(player: Player, biomeId: string)
+	if not BiomeConfig.Biomes[biomeId] then
+		return
+	end
+	if current[player.UserId] == biomeId then
+		return
+	end
+	current[player.UserId] = biomeId
+	local biome = BiomeConfig.get(biomeId)
+	Remotes.event("ProfileUpdated"):FireClient(player, { biome = biomeId })
+	Remotes.event("Toast"):FireClient(player, {
+		text = ("📍 Entered %s — evolve here for its path"):format(biome.name),
+	})
+end
+
+-- Called by WorldBuilder when a player touches a biome zone.
+function BiomeService.registerZone(zone: BasePart, biomeId: string)
+	zone.Touched:Connect(function(hit)
+		local character = hit.Parent
+		local player = character and Players:GetPlayerFromCharacter(character)
+		if player then
+			BiomeService.setBiome(player, biomeId)
+		end
+	end)
+end
+
+function BiomeService.start()
+	Players.PlayerRemoving:Connect(function(player)
+		current[player.UserId] = nil
+	end)
+end
+
+return BiomeService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="17">
+        <Properties>
+          <string name="Name">Boosts</string>
+          <string name="Source"><![CDATA[--!strict
+-- Boosts — temporary per-player multipliers (luck / stardust) with expiry.
+-- Granted by rewards, codes, boosts DevProducts. Session-only (not persisted),
+-- which keeps them simple and exploit-safe.
+
+local Players = game:GetService("Players")
+
+local Boosts = {}
+
+type Boost = { mult: number, expires: number }
+-- userId -> { luck = {Boost...}, stardust = {Boost...} }
+local active: { [number]: { luck: { Boost }, stardust: { Boost } } } = {}
+
+local function ensure(userId: number)
+	if not active[userId] then
+		active[userId] = { luck = {}, stardust = {} }
+	end
+	return active[userId]
+end
+
+local function product(list: { Boost }): number
+	local now = os.time()
+	local m = 1.0
+	local i = 1
+	while i <= #list do
+		local b = list[i]
+		if b.expires <= now then
+			table.remove(list, i)
+		else
+			m *= b.mult
+			i += 1
+		end
+	end
+	return m
+end
+
+function Boosts.grantLuck(player: Player, mult: number, minutes: number)
+	local a = ensure(player.UserId)
+	table.insert(a.luck, { mult = mult, expires = os.time() + minutes * 60 })
+end
+
+function Boosts.grantStardust(player: Player, mult: number, minutes: number)
+	local a = ensure(player.UserId)
+	table.insert(a.stardust, { mult = mult, expires = os.time() + minutes * 60 })
+end
+
+function Boosts.luck(player: Player): number
+	local a = active[player.UserId]
+	return a and product(a.luck) or 1.0
+end
+
+function Boosts.stardust(player: Player): number
+	local a = active[player.UserId]
+	return a and product(a.stardust) or 1.0
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	active[player.UserId] = nil
+end)
+
+return Boosts
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="18">
+        <Properties>
+          <string name="Name">CodeService</string>
+          <string name="Source"><![CDATA[--!strict
+-- CodeService — redeem codes (launch/marketing). Server validates, dedupes per
+-- player, and applies the reward. Codes are case-insensitive.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local ProgressionConfig = require(Shared.Config.ProgressionConfig)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local Rewards = require(Server.Rewards)
+local RateLimiter = require(Server.RateLimiter)
+
+local CodeService = {}
+
+function CodeService.redeem(player: Player, rawCode: string): any
+	if not RateLimiter.check(player, "redeem", 5, 20) then
+		return { ok = false, reason = "slow_down" }
+	end
+	local profile = PlayerData.get(player)
+	if not profile then return { ok = false } end
+
+	local code = string.upper(string.gsub(tostring(rawCode), "%s", ""))
+	local reward = ProgressionConfig.Codes[code]
+	if not reward then
+		return { ok = false, reason = "invalid" }
+	end
+	if profile.redeemedCodes[code] then
+		return { ok = false, reason = "used" }
+	end
+
+	profile.redeemedCodes[code] = true
+	local summary = Rewards.apply(player, reward)
+	PlayerData.markDirty(player)
+	return { ok = true, reward = summary }
+end
+
+function CodeService.start()
+	require(Shared.Remotes).func("RedeemCode").OnServerInvoke = function(player, code)
+		return CodeService.redeem(player, tostring(code))
+	end
+end
+
+return CodeService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="19">
+        <Properties>
+          <string name="Name">CollectionService</string>
+          <string name="Source"><![CDATA[--!strict
+-- CollectionService — the Constellation. Records every (species, rarity) combo
+-- the player has discovered, rewards first-time discoveries, and reports overall
+-- completion %. Long-term "gotta catch 'em all" spine.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local LumiConfig = require(Shared.Config.LumiConfig)
+local RarityConfig = require(Shared.Config.RarityConfig)
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+
+local CollectionService = {}
+
+local FIRST_DISCOVERY_STARDUST = 100
+
+local totalCombos = 0
+do
+	local species = 0
+	for _ in pairs(LumiConfig.Species) do species += 1 end
+	totalCombos = species * #RarityConfig.Order
+end
+
+local function key(speciesId: string, rarity: string): string
+	return speciesId .. ":" .. rarity
+end
+
+local function count(codex: any): number
+	local n = 0
+	for _ in pairs(codex) do n += 1 end
+	return n
+end
+
+-- Record a Lumi; returns true if this was a new discovery.
+function CollectionService.discover(player: Player, lumi: any): boolean
+	local profile = PlayerData.get(player)
+	if not profile then return false end
+	local k = key(lumi.species, lumi.rarity)
+	if profile.codex[k] then
+		return false
+	end
+	profile.codex[k] = true
+	profile.stardust += FIRST_DISCOVERY_STARDUST
+	PlayerData.markDirty(player)
+
+	Remotes.event("Toast"):FireClient(player, {
+		text = ("📖 New Constellation entry! %s %s  (+%d ✨)"):format(lumi.rarity, LumiConfig.displayName(lumi.species, 1), FIRST_DISCOVERY_STARDUST),
+	})
+	CollectionService.sync(player)
+	return true
+end
+
+function CollectionService.sync(player: Player)
+	local profile = PlayerData.get(player)
+	if not profile then return end
+	local discovered = count(profile.codex)
+	Remotes.event("Codex"):FireClient(player, {
+		discovered = profile.codex,
+		count = discovered,
+		total = totalCombos,
+		completion = totalCombos > 0 and (discovered / totalCombos) or 0,
+	})
+	Remotes.event("ProfileUpdated"):FireClient(player, { stardust = profile.stardust })
+end
+
+function CollectionService.completion(player: Player): number
+	local profile = PlayerData.get(player)
+	if not profile then return 0 end
+	return totalCombos > 0 and (count(profile.codex) / totalCombos) or 0
+end
+
+return CollectionService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="20">
+        <Properties>
+          <string name="Name">DailyRewardService</string>
+          <string name="Source"><![CDATA[--!strict
+-- DailyRewardService — the Dawn Gift. Escalating 7-day cycle. Missing a day
+-- SOFTENS the streak (drops a couple days) instead of nuking it to zero — return
+-- traction without the toxic loss-aversion pattern (GDD garde-fous).
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local ProgressionConfig = require(Shared.Config.ProgressionConfig)
+local Remotes = require(Shared.Remotes)
+local Util = require(Shared.Util)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local Rewards = require(Server.Rewards)
+
+local DailyRewardService = {}
+
+local function rewardForIndex(index: number)
+	local list = ProgressionConfig.DawnGift.Rewards
+	local i = ((index - 1) % #list) + 1
+	return list[i]
+end
+
+function DailyRewardService.status(player: Player): any
+	local profile = PlayerData.get(player)
+	if not profile then return nil end
+	local today = Util.dayNumber()
+	local dg = profile.dawnGift
+	local canClaim = dg.lastClaimDay ~= today
+	return {
+		canClaim = canClaim,
+		streak = dg.streak,
+		nextIndex = dg.index + 1,
+		preview = rewardForIndex(dg.index + 1),
+	}
+end
+
+function DailyRewardService.claim(player: Player): any
+	local profile = PlayerData.get(player)
+	if not profile then return { ok = false } end
+	local today = Util.dayNumber()
+	local dg = profile.dawnGift
+
+	if dg.lastClaimDay == today then
+		return { ok = false, reason = "already_claimed" }
+	end
+
+	-- streak logic: consecutive day → +1; a gap → soften instead of reset
+	if dg.lastClaimDay == today - 1 then
+		dg.streak += 1
+	elseif dg.lastClaimDay == 0 then
+		dg.streak = 1
+	else
+		local gap = today - dg.lastClaimDay
+		dg.streak = math.max(1, dg.streak - ProgressionConfig.DawnGift.MissSoftenDrop * (gap - 1))
+	end
+
+	dg.index += 1
+	dg.lastClaimDay = today
+
+	local reward = rewardForIndex(dg.index)
+	local summary = Rewards.apply(player, reward)
+
+	local streakStar = (dg.streak % ProgressionConfig.DawnGift.StreakStarEvery == 0)
+	if streakStar then
+		Remotes.event("Toast"):FireClient(player, { text = ("⭐ Streak Star! %d days"):format(dg.streak) })
+	end
+
+	PlayerData.markDirty(player)
+	Remotes.event("ProfileUpdated"):FireClient(player, { dawnGift = dg })
+	return { ok = true, reward = summary, streak = dg.streak }
+end
+
+function DailyRewardService.start()
+	Remotes.func("ClaimDawnGift").OnServerInvoke = function(player)
+		return DailyRewardService.claim(player)
+	end
+	Remotes.func("GetDawnGift").OnServerInvoke = function(player)
+		return DailyRewardService.status(player)
+	end
+end
+
+return DailyRewardService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="21">
+        <Properties>
+          <string name="Name">EventService</string>
+          <string name="Source"><![CDATA[--!strict
+-- EventService — Dream Storms: periodic server-wide events that surge rare odds
+-- and Stardust, announced with a lead-in toast (staged spectacle → clip bait).
+-- Also resolves the current seasonal Dreamscape. Global multipliers are exposed
+-- for the Multipliers aggregator.
+
+local Players = game:GetService("Players")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local EventConfig = require(Shared.Config.EventConfig)
+local Remotes = require(Shared.Remotes)
+
+local EventService = {}
+
+local stormActive = false
+local stormEndsAt = 0
+
+function EventService.isStorm(): boolean
+	return stormActive and os.time() < stormEndsAt
+end
+
+function EventService.luckMult(): number
+	return EventService.isStorm() and EventConfig.DreamStorm.LuckMultiplier or 1.0
+end
+
+function EventService.stardustMult(): number
+	return EventService.isStorm() and EventConfig.DreamStorm.StardustMultiplier or 1.0
+end
+
+function EventService.currentSeasonTag(): string
+	local month = tonumber(os.date("!*t").month) or 6
+	local _, season = EventConfig.currentSeason(month)
+	return season.tag
+end
+
+local function broadcast(active: boolean)
+	Remotes.event("DreamStorm"):FireAllClients({
+		active = active,
+		endsAt = stormEndsAt,
+		season = EventService.currentSeasonTag(),
+	})
+	if active then
+		for _, p in ipairs(Players:GetPlayers()) do
+			Remotes.event("Toast"):FireClient(p, { text = "🌠 DREAM STORM! Rare eggs are raining — luck surged!" })
+		end
+	end
+end
+
+local function announce()
+	for _, p in ipairs(Players:GetPlayers()) do
+		Remotes.event("Toast"):FireClient(p, { text = "⚡ A Dream Storm approaches…" })
+	end
+end
+
+function EventService.start()
+	local cfg = EventConfig.DreamStorm
+	task.spawn(function()
+		while true do
+			task.wait(cfg.IntervalSeconds - cfg.AnnounceLeadSeconds)
+			announce()
+			task.wait(cfg.AnnounceLeadSeconds)
+			stormActive = true
+			stormEndsAt = os.time() + cfg.DurationSeconds
+			broadcast(true)
+			task.wait(cfg.DurationSeconds)
+			stormActive = false
+			broadcast(false)
+		end
+	end)
+end
+
+return EventService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="22">
+        <Properties>
+          <string name="Name">EvolutionService</string>
+          <string name="Source"><![CDATA[--!strict
+-- EvolutionService — feeding grows a Lumi; crossing a growth threshold triggers
+-- an evolution and fires the Starbloom reveal (cinematic on the client, scaled by
+-- rarity). Also handles equipping the active Lumi.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local GameConfig = require(Shared.Config.GameConfig)
+local RarityConfig = require(Shared.Config.RarityConfig)
+local LumiConfig = require(Shared.Config.LumiConfig)
+local ProgressionConfig = require(Shared.Config.ProgressionConfig)
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local IslandService = require(Server.IslandService)
+local LumiMath = require(Server.LumiMath)
+local QuestService = require(Server.QuestService)
+local RateLimiter = require(Server.RateLimiter)
+local BiomeService = require(Server.BiomeService)
+
+local EvolutionService = {}
+
+local lastFeed: { [number]: number } = {} -- userId -> os.clock, simple anti-spam
+
+local function maxStage(): number
+	return #GameConfig.Stages
+end
+
+-- Apply one or more stage advances if growth crossed the threshold(s).
+-- Returns the number of evolutions performed.
+local function tryEvolve(player: Player, lumi: any): number
+	local evolutions = 0
+	while lumi.stage < maxStage() do
+		local needed = GameConfig.GrowthToNext[lumi.stage]
+		if not needed or lumi.growth < needed then
+			break
+		end
+		lumi.growth -= needed
+		lumi.stage += 1
+		evolutions += 1
+
+		-- at the branch point (stage 3), lock in the divergent path from the
+		-- biome the player is currently standing in (fallback: species default).
+		if lumi.stage == 3 and not lumi.path then
+			local biome = BiomeService.getBiome(player)
+			lumi.path = LumiConfig.branchForBiome(lumi.species, biome)
+				or LumiConfig.get(lumi.species).defaultBranch
+		end
+
+		local rarity = RarityConfig.get(lumi.rarity)
+		-- fire the Starbloom reveal — the iconic clippable moment
+		Remotes.event("StarbloomReveal"):FireClient(player, {
+			uid = lumi.uid,
+			species = lumi.species,
+			displayName = LumiConfig.displayName(lumi.species, lumi.stage, lumi.path),
+			rarity = lumi.rarity,
+			mutation = lumi.mutation,
+			stage = lumi.stage,
+			path = lumi.path,
+			tier = rarity.starbloomTier,
+			colorR = rarity.color.R, colorG = rarity.color.G, colorB = rarity.color.B,
+		})
+	end
+	return evolutions
+end
+
+function EvolutionService.feed(player: Player, uid: string): any
+	local profile = PlayerData.get(player)
+	if not profile then
+		return { ok = false, reason = "no_profile" }
+	end
+	local lumi = profile.lumis[uid]
+	if not lumi then
+		return { ok = false, reason = "no_lumi" }
+	end
+
+	-- anti-spam cooldown
+	local now = os.clock()
+	if lastFeed[player.UserId] and (now - lastFeed[player.UserId]) < GameConfig.Feed.CooldownSeconds then
+		return { ok = false, reason = "cooldown" }
+	end
+	lastFeed[player.UserId] = now
+
+	if lumi.stage >= maxStage() then
+		return { ok = false, reason = "max_stage" }
+	end
+	if profile.stardust < GameConfig.Feed.StardustCost then
+		return { ok = false, reason = "not_enough_stardust" }
+	end
+
+	profile.stardust -= GameConfig.Feed.StardustCost
+	lumi.growth += GameConfig.Feed.GrowthPerFeed
+
+	local evolved = tryEvolve(player, lumi)
+	if evolved > 0 then
+		profile.stats.evolutions += evolved
+		IslandService.recompute(player)
+		QuestService.bump(player, "evolutions", evolved)
+	end
+
+	PlayerData.markDirty(player)
+	QuestService.bump(player, "feeds", 1)
+	Remotes.event("ProfileUpdated"):FireClient(player, {
+		stardust = profile.stardust,
+		lumis = profile.lumis,
+		stats = profile.stats,
+	})
+	return { ok = true, evolved = evolved }
+end
+
+-- Recycle a Lumi into Stardust. Can't release your last Lumi or the equipped one
+-- (unequip first) so the player is never left with nothing.
+function EvolutionService.release(player: Player, uid: string): any
+	local profile = PlayerData.get(player)
+	if not profile then return { ok = false } end
+	local lumi = profile.lumis[uid]
+	if not lumi then return { ok = false, reason = "no_lumi" } end
+	if uid == profile.equipped then return { ok = false, reason = "equipped" } end
+
+	local n = 0
+	for _ in pairs(profile.lumis) do n += 1 end
+	if n <= 1 then return { ok = false, reason = "last_lumi" } end
+
+	local refund = math.floor(ProgressionConfig.Release.BasePerRadiance * LumiMath.radiance(lumi))
+	profile.lumis[uid] = nil
+	profile.stardust += refund
+	PlayerData.markDirty(player)
+	Remotes.event("ProfileUpdated"):FireClient(player, {
+		stardust = profile.stardust,
+		lumis = profile.lumis,
+	})
+	Remotes.event("Toast"):FireClient(player, { text = ("♻️ Released for %d ✨"):format(refund) })
+	IslandService.recompute(player)
+	return { ok = true, refund = refund }
+end
+
+function EvolutionService.equip(player: Player, uid: string): any
+	local profile = PlayerData.get(player)
+	if not profile then
+		return { ok = false }
+	end
+	if not profile.lumis[uid] then
+		return { ok = false }
+	end
+	profile.equipped = uid
+	PlayerData.markDirty(player)
+	Remotes.event("ProfileUpdated"):FireClient(player, { equipped = uid })
+	return { ok = true }
+end
+
+function EvolutionService.start()
+	Remotes.func("FeedLumi").OnServerInvoke = function(player, uid)
+		return EvolutionService.feed(player, tostring(uid))
+	end
+	Remotes.func("EquipLumi").OnServerInvoke = function(player, uid)
+		return EvolutionService.equip(player, tostring(uid))
+	end
+	Remotes.func("ReleaseLumi").OnServerInvoke = function(player, uid)
+		return EvolutionService.release(player, tostring(uid))
+	end
+	game:GetService("Players").PlayerRemoving:Connect(function(player)
+		lastFeed[player.UserId] = nil
+	end)
+end
+
+return EvolutionService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="23">
+        <Properties>
+          <string name="Name">HatchService</string>
+          <string name="Source"><![CDATA[--!strict
+-- HatchService — rolls a new Lumi: rarity (weighted, with optional luck boost),
+-- species (weighted), and an independent mutation. Spends Stardust, enforces a
+-- pity rule on multi-hatches, and returns the new Lumi(s) for the reveal.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local GameConfig = require(Shared.Config.GameConfig)
+local RarityConfig = require(Shared.Config.RarityConfig)
+local MutationConfig = require(Shared.Config.MutationConfig)
+local LumiConfig = require(Shared.Config.LumiConfig)
+local Remotes = require(Shared.Remotes)
+local Util = require(Shared.Util)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local IslandService = require(Server.IslandService)
+local QuestService = require(Server.QuestService)
+local CollectionService = require(Server.CollectionService)
+local RateLimiter = require(Server.RateLimiter)
+
+local HatchService = {}
+
+local rng = Random.new()
+
+local PREMIUM_LUCK_BONUS = 2.0 -- pending premium eggs hatch with extra luck
+
+-- Monetization injects luck resolver (Lucky Hatch pass) to avoid a require cycle.
+local luckMultFn: ((Player) -> number)? = nil
+function HatchService.setLuckResolver(fn: (Player) -> number)
+	luckMultFn = fn
+end
+
+-- Build rarity weight entries, applying a luck multiplier to rare+ tiers.
+local function rarityEntries(luck: number)
+	local entries = {}
+	for _, id in ipairs(RarityConfig.Order) do
+		local tier = RarityConfig.get(id)
+		local w = tier.weight
+		if tier.isRarePlus and luck > 1 then
+			w *= luck
+		end
+		table.insert(entries, { id = id, weight = w })
+	end
+	return entries
+end
+
+local function rollMutation(): string
+	for _, id in ipairs(MutationConfig.RollOrder) do
+		if id == "None" then
+			return "None"
+		end
+		local m = MutationConfig.get(id)
+		if rng:NextNumber() <= m.chance then
+			return id
+		end
+	end
+	return "None"
+end
+
+local function rollRarity(luck: number, forceRarePlus: boolean): string
+	if forceRarePlus then
+		-- pity: roll only among rare+ tiers
+		local entries = {}
+		for _, id in ipairs(RarityConfig.Order) do
+			local tier = RarityConfig.get(id)
+			if tier.isRarePlus then
+				table.insert(entries, { id = id, weight = tier.weight * luck })
+			end
+		end
+		return Util.weightedPick(entries, rng)
+	end
+	return Util.weightedPick(rarityEntries(luck), rng)
+end
+
+local function makeLumi(rarity: string): any
+	local species = Util.weightedPick(LumiConfig.PickList, rng)
+	local mutation = rollMutation()
+	local uid = PlayerData.makeUid()
+	return {
+		uid = uid,
+		species = species,
+		rarity = rarity,
+		mutation = mutation,
+		stage = 1,
+		growth = 0,
+		born = os.time(),
+		path = nil,
+	}
+end
+
+-- Hatch `count` eggs. Returns { lumis = {...}, ok = bool, reason = string? }.
+function HatchService.hatch(player: Player, count: number): any
+	count = math.clamp(math.floor(count or 1), 1, 10)
+	if not RateLimiter.check(player, "hatch", count + 3, 5) then
+		return { ok = false, reason = "slow_down" }
+	end
+	local profile = PlayerData.get(player)
+	if not profile then
+		return { ok = false, reason = "no_profile" }
+	end
+
+	local totalCost = GameConfig.Hatch.StardustCost * count
+	if profile.stardust < totalCost then
+		return { ok = false, reason = "not_enough_stardust" }
+	end
+
+	local luck = luckMultFn and luckMultFn(player) or 1.0
+	-- consume pending premium eggs (from rewards/codes/DevProduct) for extra luck
+	local premiumUsed = 0
+	if profile.pendingEggs and profile.pendingEggs > 0 then
+		premiumUsed = math.min(profile.pendingEggs, count)
+	end
+	profile.stardust -= totalCost
+
+	local results = {}
+	local gotRarePlus = false
+	local rareHatches = 0
+	for i = 1, count do
+		local eggLuck = luck
+		if i <= premiumUsed then
+			eggLuck *= PREMIUM_LUCK_BONUS
+		end
+		-- pity: on the final egg of a full PityHatchCount pack with nothing rare yet, force rare+
+		local forcePity = (count >= GameConfig.Hatch.PityHatchCount) and (i == count) and (not gotRarePlus)
+		local rarity = rollRarity(eggLuck, forcePity)
+		if RarityConfig.get(rarity).isRarePlus then
+			gotRarePlus = true
+			rareHatches += 1
+		end
+		local lumi = makeLumi(rarity)
+		profile.lumis[lumi.uid] = lumi
+		table.insert(results, lumi)
+		CollectionService.discover(player, lumi)
+	end
+
+	if premiumUsed > 0 then
+		profile.pendingEggs -= premiumUsed
+	end
+	profile.stats.hatches += count
+	PlayerData.markDirty(player)
+
+	-- quests
+	QuestService.bump(player, "hatches", count)
+	if rareHatches > 0 then
+		QuestService.bump(player, "rareHatches", rareHatches)
+	end
+
+	-- sync currency + island, then return the new Lumi for the reveal
+	Remotes.event("ProfileUpdated"):FireClient(player, {
+		stardust = profile.stardust,
+		lumis = profile.lumis,
+		stats = profile.stats,
+		pendingEggs = profile.pendingEggs,
+	})
+	IslandService.recompute(player)
+
+	return { ok = true, lumis = results }
+end
+
+function HatchService.start()
+	Remotes.func("Hatch").OnServerInvoke = function(player, count)
+		return HatchService.hatch(player, tonumber(count) or 1)
+	end
+end
+
+return HatchService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="24">
+        <Properties>
+          <string name="Name">IslandService</string>
+          <string name="Source"><![CDATA[--!strict
+-- IslandService — computes the player's island visual tier from their collection
+-- and tells the client when it changes. The MVP keeps the *visual* on the client
+-- (lighting/flora swap by tier); the server is the authority on which tier.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local LumiMath = require(Server.LumiMath)
+
+local IslandService = {}
+
+-- Recompute tier; fire to client only if it changed (so an evolution that bumps
+-- the island reads as a real transformation moment).
+function IslandService.recompute(player: Player)
+	local profile = PlayerData.get(player)
+	if not profile then
+		return
+	end
+	local tier = LumiMath.islandTier(profile.lumis)
+	if tier ~= profile.islandTier then
+		local up = tier > profile.islandTier
+		profile.islandTier = tier
+		PlayerData.markDirty(player)
+		Remotes.event("IslandTier"):FireClient(player, { tier = tier, leveledUp = up })
+	end
+end
+
+-- Push the current tier without requiring a change (used on join).
+function IslandService.push(player: Player)
+	local profile = PlayerData.get(player)
+	if profile then
+		Remotes.event("IslandTier"):FireClient(player, { tier = profile.islandTier, leveledUp = false })
+	end
+end
+
+return IslandService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="25">
+        <Properties>
+          <string name="Name">LeaderboardService</string>
+          <string name="Source"><![CDATA[--!strict
+-- LeaderboardService — global leaderboards via OrderedDataStore. Tracks a
+-- "Radiance" score (island + prestige + collection). Writes periodically and on
+-- leave; reads the top N on demand for in-world boards / UI.
+
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+
+local LeaderboardService = {}
+
+local BOARDS = {
+	Radiance = DataStoreService:GetOrderedDataStore("LB_Radiance_v1"),
+}
+local TOP_N = 25
+local UPDATE_INTERVAL = 90
+
+-- Radiance score: island tier + prestige strength + collection breadth.
+local function scoreFor(profile: any): number
+	local codex = 0
+	for _ in pairs(profile.codex) do codex += 1 end
+	local prestige = math.floor((profile.ascend.multiplier - 1.0) * 1000)
+	return math.max(0, profile.islandTier * 50 + prestige + codex * 10)
+end
+
+local function write(player: Player)
+	local profile = PlayerData.get(player)
+	if not profile then return end
+	local score = scoreFor(profile)
+	pcall(function()
+		BOARDS.Radiance:SetAsync(tostring(player.UserId), score)
+	end)
+end
+
+function LeaderboardService.getTop(boardKey: string): any
+	local board = BOARDS[boardKey]
+	if not board then return {} end
+	local ok, pages = pcall(function()
+		return board:GetSortedAsync(false, TOP_N)
+	end)
+	if not ok then return {} end
+	local entries = {}
+	for _, entry in ipairs(pages:GetCurrentPage()) do
+		local userId = tonumber(entry.key)
+		local name = "Dreamer"
+		if userId then
+			local okName, result = pcall(function()
+				return Players:GetNameFromUserIdAsync(userId)
+			end)
+			if okName then name = result end
+		end
+		table.insert(entries, { name = name, score = entry.value })
+	end
+	return entries
+end
+
+function LeaderboardService.start()
+	Remotes.func("GetLeaderboard").OnServerInvoke = function(_player, boardKey)
+		return LeaderboardService.getTop(tostring(boardKey or "Radiance"))
+	end
+
+	task.spawn(function()
+		while true do
+			task.wait(UPDATE_INTERVAL)
+			for _, player in ipairs(Players:GetPlayers()) do
+				write(player)
+			end
+		end
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		task.spawn(write, player)
+	end)
+end
+
+return LeaderboardService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="26">
+        <Properties>
+          <string name="Name">LumiMath</string>
+          <string name="Source"><![CDATA[--!strict
+-- LumiMath — pure functions that turn a Lumi's (rarity, mutation, stage) into
+-- numbers the game uses: Light Tide contribution and island radiance.
+-- Kept separate so both StardustService and IslandService share one source of truth.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local GameConfig = require(Shared.Config.GameConfig)
+local RarityConfig = require(Shared.Config.RarityConfig)
+local MutationConfig = require(Shared.Config.MutationConfig)
+local LumiConfig = require(Shared.Config.LumiConfig)
+
+local LumiMath = {}
+
+type LumiLike = { rarity: string, mutation: string, stage: number, species: string?, path: string? }
+
+-- Stardust/sec a single Lumi contributes (before account-wide multipliers).
+function LumiMath.tideContribution(lumi: LumiLike): number
+	local rarity = RarityConfig.get(lumi.rarity)
+	local mutation = MutationConfig.get(lumi.mutation)
+	local stageMult = GameConfig.StageTideMultiplier[math.clamp(lumi.stage, 1, 4)]
+	local branchBonus = lumi.species and LumiConfig.tideBonus(lumi.species, lumi.stage, lumi.path) or 1.0
+	return GameConfig.LightTide.BasePerSecond
+		* rarity.tideMultiplier
+		* mutation.tideMultiplier
+		* stageMult
+		* branchBonus
+end
+
+-- Radiance score a single Lumi adds to the island.
+function LumiMath.radiance(lumi: LumiLike): number
+	local rarity = RarityConfig.get(lumi.rarity)
+	return rarity.radianceWeight * lumi.stage
+end
+
+-- Total Stardust/sec from a player's whole collection.
+function LumiMath.totalTide(lumis: { [string]: LumiLike }): number
+	local sum = 0
+	for _, l in pairs(lumis) do
+		sum += LumiMath.tideContribution(l)
+	end
+	return sum
+end
+
+-- Island visual tier (0..N) from the player's BEST single Lumi radiance.
+-- "Best Lumi reshapes the world" (GDD) — your rarest/most-evolved drives the look.
+function LumiMath.islandTier(lumis: { [string]: LumiLike }): number
+	local best = 0
+	for _, l in pairs(lumis) do
+		local r = LumiMath.radiance(l)
+		if r > best then
+			best = r
+		end
+	end
+	local tier = 0
+	for i, threshold in ipairs(GameConfig.Island.TierThresholds) do
+		if best >= threshold then
+			tier = i - 1
+		end
+	end
+	return tier
+end
+
+return LumiMath
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="27">
+        <Properties>
+          <string name="Name">MonetizationService</string>
+          <string name="Source"><![CDATA[--!strict
+-- MonetizationService — game passes + developer products, done safely.
+--   • ProcessReceipt is IDEMPOTENT and persists the granted PurchaseId in the
+--     profile, so a retried receipt never double-grants and is acknowledged so
+--     Roblox stops resending it.
+--   • Game pass ownership is cached per session and resolves the account-wide
+--     multipliers other services read (Stardust, Luck, Auto-Collect).
+--   • Prices are read LIVE via GetProductInfo for regional pricing — never
+--     hardcoded in the UI.
+
+local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local ShopConfig = require(Shared.Config.ShopConfig)
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local StardustService = require(Server.StardustService)
+local IslandService = require(Server.IslandService)
+
+local MonetizationService = {}
+
+-- userId -> { [passKey] = true }
+local ownedPasses: { [number]: { [string]: boolean } } = {}
+
+-- ── ownership ────────────────────────────────────
+local function ownsPass(player: Player, passKey: string): boolean
+	local owned = ownedPasses[player.UserId]
+	return owned ~= nil and owned[passKey] == true
+end
+
+local function refreshOwnership(player: Player)
+	local owned = {}
+	for key, def in pairs(ShopConfig.GamePasses) do
+		if def.id and def.id > 0 then
+			local ok, has = pcall(function()
+				return MarketplaceService:UserOwnsGamePassAsync(player.UserId, def.id)
+			end)
+			owned[key] = ok and has or false
+		else
+			owned[key] = false
+		end
+	end
+	ownedPasses[player.UserId] = owned
+end
+
+-- ── multiplier resolvers (consumed by other services) ───────────
+function MonetizationService.stardustMult(player: Player): number
+	local m = 1.0
+	for key, def in pairs(ShopConfig.GamePasses) do
+		if def.effects.stardustMult and ownsPass(player, key) then
+			m *= def.effects.stardustMult
+		end
+	end
+	return m
+end
+
+function MonetizationService.luckMult(player: Player): number
+	local m = 1.0
+	for key, def in pairs(ShopConfig.GamePasses) do
+		if def.effects.luckMult and ownsPass(player, key) then
+			m *= def.effects.luckMult
+		end
+	end
+	return m
+end
+
+function MonetizationService.autoCollect(player: Player): boolean
+	for key, def in pairs(ShopConfig.GamePasses) do
+		if def.effects.autoCollect and ownsPass(player, key) then
+			return true
+		end
+	end
+	return false
+end
+
+-- ── developer product grants ────────────────────
+local function grantProduct(player: Player, def: any)
+	local profile = PlayerData.get(player)
+	if not profile then
+		return false
+	end
+	local g = def.grant
+	if g.stardust then
+		profile.stardust += g.stardust
+		StardustService.sync(player)
+	end
+	if g.premiumHatch then
+		-- premium hatch is consumed by HatchService via a flag; for the MVP we
+		-- simply credit Stardust-equivalent + let the client open the egg UI.
+		Remotes.event("Toast"):FireClient(player, { text = "✨ Premium Dream Egg ready — open it!" })
+	end
+	PlayerData.markDirty(player)
+	return true
+end
+
+-- ── ProcessReceipt (idempotent) ─────────────────
+function MonetizationService.processReceipt(receiptInfo: any): Enum.ProductPurchaseDecision
+	local player = Players:GetPlayerByUserId(receiptInfo.PlayerId)
+	if not player then
+		-- player gone; let Roblox retry when they're back
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	local profile = PlayerData.get(player)
+	if not profile then
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	local purchaseKey = tostring(receiptInfo.PurchaseId)
+
+	-- already granted? acknowledge so Roblox stops resending.
+	if profile.processedReceipts[purchaseKey] then
+		return Enum.ProductPurchaseDecision.PurchaseGranted
+	end
+
+	local def = ShopConfig.productById(receiptInfo.ProductId)
+	if not def then
+		warn("[Monetization] unknown ProductId: " .. tostring(receiptInfo.ProductId))
+		-- unknown product: do NOT grant, but acknowledge to avoid infinite retries
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	local ok = grantProduct(player, def)
+	if not ok then
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	-- mark processed BEFORE confirming, and persist immediately so a crash
+	-- between grant and save can't double-grant on retry.
+	profile.processedReceipts[purchaseKey] = true
+	PlayerData.markDirty(player)
+	local saved = PlayerData.save(player, true)
+	if not saved then
+		-- couldn't persist the idempotency record — ask Roblox to retry later
+		profile.processedReceipts[purchaseKey] = nil
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	return Enum.ProductPurchaseDecision.PurchaseGranted
+end
+
+-- ── prompts + live pricing ───────────────────────
+function MonetizationService.promptPurchase(player: Player, kind: string, key: string)
+	if kind == "pass" then
+		local def = ShopConfig.GamePasses[key]
+		if def and def.id and def.id > 0 then
+			MarketplaceService:PromptGamePassPurchase(player, def.id)
+		end
+	elseif kind == "product" then
+		local def = ShopConfig.Products[key]
+		if def and def.id and def.id > 0 then
+			MarketplaceService:PromptProductPurchase(player, def.id)
+		end
+	end
+end
+
+-- Returns live prices keyed by shop entry (regional pricing applies).
+function MonetizationService.getShopInfo(): any
+	local info = { passes = {}, products = {} }
+	for key, def in pairs(ShopConfig.GamePasses) do
+		local price = def.refRobux
+		if def.id and def.id > 0 then
+			local ok, data = pcall(function()
+				return MarketplaceService:GetProductInfo(def.id, Enum.InfoType.GamePass)
+			end)
+			if ok and data and data.PriceInRobux then
+				price = data.PriceInRobux
+			end
+		end
+		info.passes[key] = { name = def.name, price = price, configured = (def.id or 0) > 0 }
+	end
+	for key, def in pairs(ShopConfig.Products) do
+		local price = def.refRobux
+		if def.id and def.id > 0 then
+			local ok, data = pcall(function()
+				return MarketplaceService:GetProductInfo(def.id, Enum.InfoType.Product)
+			end)
+			if ok and data and data.PriceInRobux then
+				price = data.PriceInRobux
+			end
+		end
+		info.products[key] = { name = def.name, price = price, configured = (def.id or 0) > 0 }
+	end
+	return info
+end
+
+function MonetizationService.onJoin(player: Player)
+	refreshOwnership(player)
+end
+
+function MonetizationService.start()
+	-- single global receipt handler
+	MarketplaceService.ProcessReceipt = function(receiptInfo)
+		return MonetizationService.processReceipt(receiptInfo)
+	end
+
+	-- refresh ownership right after a pass is bought
+	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, wasPurchased)
+		if wasPurchased then
+			refreshOwnership(player)
+			Remotes.event("Toast"):FireClient(player, { text = "✨ Pass activated!" })
+			StardustService.sync(player)
+			IslandService.push(player)
+		end
+	end)
+
+	Remotes.func("PromptPurchase").OnServerInvoke = function(player, kind, key)
+		MonetizationService.promptPurchase(player, tostring(kind), tostring(key))
+		return { ok = true }
+	end
+	Remotes.func("GetShopInfo").OnServerInvoke = function(_player)
+		return MonetizationService.getShopInfo()
+	end
+
+	Players.PlayerRemoving:Connect(function(player)
+		ownedPasses[player.UserId] = nil
+	end)
+
+	-- wire resolvers into the other services (breaks require cycles)
+	StardustService.setMultiplierResolver(MonetizationService.stardustMult)
+	StardustService.setAutoCollectResolver(MonetizationService.autoCollect)
+end
+
+return MonetizationService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="28">
+        <Properties>
+          <string name="Name">Multipliers</string>
+          <string name="Source"><![CDATA[--!strict
+-- Multipliers — the single source of truth for a player's effective multipliers.
+-- Combines game passes, Ascend prestige, temporary boosts, and active events.
+-- StardustService and HatchService receive these via injection (no require cycle).
+
+local Server = script.Parent
+local MonetizationService = require(Server.MonetizationService)
+local AscendService = require(Server.AscendService)
+local Boosts = require(Server.Boosts)
+local EventService = require(Server.EventService)
+
+local Multipliers = {}
+
+function Multipliers.stardust(player: Player): number
+	return MonetizationService.stardustMult(player)
+		* AscendService.multiplier(player)
+		* Boosts.stardust(player)
+		* EventService.stardustMult()
+end
+
+function Multipliers.luck(player: Player): number
+	return MonetizationService.luckMult(player)
+		* Boosts.luck(player)
+		* EventService.luckMult()
+end
+
+function Multipliers.autoCollect(player: Player): boolean
+	return MonetizationService.autoCollect(player)
+end
+
+return Multipliers
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="29">
+        <Properties>
+          <string name="Name">PlayerDataService</string>
+          <string name="Source"><![CDATA[--!strict
+-- PlayerDataService — load/save player profiles with a single DataStore,
+-- session caching, throttled autosave, BindToClose flush, and a clean default
+-- schema. Other services read/mutate the in-memory profile and call markDirty().
+--
+-- This is intentionally dependency-light (no ProfileService) so it drops into a
+-- fresh place. For production scale, swap the DataStore calls for ProfileService
+-- or a session-lock library — the public API here stays the same.
+
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local GameConfig = require(Shared.Config.GameConfig)
+local LumiConfig = require(Shared.Config.LumiConfig)
+
+local PlayerDataService = {}
+
+type LumiData = {
+	uid: string,
+	species: string,
+	rarity: string,
+	mutation: string,
+	stage: number,   -- 1..4
+	growth: number,  -- progress toward next stage
+	born: number,    -- os.time at hatch
+	path: string?,   -- divergent branch, chosen at stage 3 (nil while stage <= 2)
+}
+
+export type Profile = {
+	version: number,
+	stardust: number,
+	lumis: { [string]: LumiData },
+	equipped: string?,    -- uid of active Lumi
+	islandTier: number,
+	lastSeen: number,     -- os.time of last save / leave (for offline tide)
+	stats: { hatches: number, evolutions: number },
+	processedReceipts: { [string]: boolean }, -- ProcessReceipt idempotency
+
+	-- progression / LiveOps
+	dawnGift: { streak: number, lastClaimDay: number, index: number },
+	quests: { day: number, list: { any }, tokens: number },
+	dailyMetrics: { [string]: number }, -- resets each day: hatches/feeds/collects/…
+	ascend: { count: number, multiplier: number, stars: { any } },
+	codex: { [string]: boolean },       -- discovered "species:rarity" combos
+	redeemedCodes: { [string]: boolean },
+}
+
+local store = DataStoreService:GetDataStore(GameConfig.Save.DataStoreName)
+
+-- session state
+local profiles: { [number]: Profile } = {}
+local dirty: { [number]: boolean } = {}
+local loaded: { [number]: boolean } = {}
+
+local CURRENT_VERSION = 1
+
+-- Collision-proof across sessions/servers (GUID), readable prefix for logs.
+local function makeUid(): string
+	return "L_" .. HttpService:GenerateGUID(false)
+end
+
+local function defaultProfile(): Profile
+	return {
+		version = CURRENT_VERSION,
+		stardust = 200, -- small starter grant so the first hatch is reachable
+		lumis = {},
+		equipped = nil,
+		islandTier = 0,
+		lastSeen = os.time(),
+		stats = { hatches = 0, evolutions = 0 },
+		processedReceipts = {},
+
+		dawnGift = { streak = 0, lastClaimDay = 0, index = 0 },
+		quests = { day = 0, list = {}, tokens = 0 },
+		dailyMetrics = {},
+		ascend = { count = 0, multiplier = 1.0, stars = {} },
+		codex = {},
+		redeemedCodes = {},
+		cosmetics = {},     -- owned cosmetic ids
+		pendingEggs = 0,    -- premium eggs waiting to be opened
+	}
+end
+
+-- Migrate older schemas forward. Add cases as the schema evolves.
+local function migrate(data: any): Profile
+	if type(data) ~= "table" then
+		return defaultProfile()
+	end
+	local p = defaultProfile()
+	for k, v in pairs(data) do
+		(p :: any)[k] = v
+	end
+	-- backfill any nested structure a partial/older save might be missing
+	local shape = defaultProfile()
+	for key, defaultVal in pairs(shape) do
+		if type(defaultVal) == "table" and type((p :: any)[key]) == "table" then
+			for subKey, subVal in pairs(defaultVal) do
+				if (p :: any)[key][subKey] == nil then
+					(p :: any)[key][subKey] = subVal
+				end
+			end
+		elseif (p :: any)[key] == nil then
+			(p :: any)[key] = defaultVal
+		end
+	end
+	p.version = CURRENT_VERSION
+	return p
+end
+
+-- Grant the player a starter Lumi the very first time they load.
+local function ensureStarter(profile: Profile)
+	if next(profile.lumis) ~= nil then
+		return
+	end
+	local uid = makeUid()
+	profile.lumis[uid] = {
+		uid = uid,
+		species = LumiConfig.StarterSpecies,
+		rarity = "Common",
+		mutation = "None",
+		stage = 1,
+		growth = 0,
+		born = os.time(),
+		path = nil,
+	}
+	profile.equipped = uid
+end
+
+local KEY = function(userId: number): string
+	return GameConfig.Save.KeyPrefix .. tostring(userId)
+end
+
+-- Public ────────────────────────────────────────
+
+function PlayerDataService.get(player: Player): Profile?
+	return profiles[player.UserId]
+end
+
+function PlayerDataService.markDirty(player: Player)
+	dirty[player.UserId] = true
+end
+
+function PlayerDataService.makeUid(): string
+	return makeUid()
+end
+
+-- Loads (or creates) a profile. Retries the DataStore a few times.
+function PlayerDataService.load(player: Player): Profile
+	local userId = player.UserId
+	if profiles[userId] then
+		return profiles[userId]
+	end
+
+	local data
+	local ok = false
+	for attempt = 1, 4 do
+		local success, result = pcall(function()
+			return store:GetAsync(KEY(userId))
+		end)
+		if success then
+			data = result
+			ok = true
+			break
+		else
+			warn(("[PlayerData] load attempt %d failed for %s: %s"):format(attempt, player.Name, tostring(result)))
+			task.wait(2 ^ attempt)
+		end
+	end
+
+	local profile: Profile
+	if ok then
+		profile = data and migrate(data) or defaultProfile()
+	else
+		-- Could not reach the DataStore: give a session profile but DO NOT save
+		-- over good data. Mark as not-loaded so save() skips it.
+		warn(("[PlayerData] using volatile profile for %s (DataStore unreachable)"):format(player.Name))
+		profile = defaultProfile()
+		profiles[userId] = profile
+		return profile
+	end
+
+	ensureStarter(profile)
+	profiles[userId] = profile
+	loaded[userId] = true
+	return profile
+end
+
+-- Persists one player's profile. Safe to call often; only writes when dirty
+-- (or when `force`). Returns true on success.
+function PlayerDataService.save(player: Player, force: boolean?): boolean
+	local userId = player.UserId
+	local profile = profiles[userId]
+	if not profile then
+		return false
+	end
+	if not loaded[userId] then
+		return false -- never overwrite real data with a volatile session profile
+	end
+	if not force and not dirty[userId] then
+		return true
+	end
+
+	profile.lastSeen = os.time()
+
+	local ok = false
+	for attempt = 1, 4 do
+		local success, err = pcall(function()
+			store:UpdateAsync(KEY(userId), function(_old)
+				return profile
+			end)
+		end)
+		if success then
+			ok = true
+			dirty[userId] = false
+			break
+		else
+			warn(("[PlayerData] save attempt %d failed for %s: %s"):format(attempt, player.Name, tostring(err)))
+			task.wait(2 ^ attempt)
+		end
+	end
+	return ok
+end
+
+function PlayerDataService.release(player: Player)
+	local userId = player.UserId
+	PlayerDataService.save(player, true)
+	profiles[userId] = nil
+	dirty[userId] = nil
+	loaded[userId] = nil
+end
+
+-- Wire up lifecycle + autosave loop. Call once from the bootstrap.
+function PlayerDataService.start()
+	Players.PlayerRemoving:Connect(function(player)
+		PlayerDataService.release(player)
+	end)
+
+	-- autosave loop
+	task.spawn(function()
+		while true do
+			task.wait(GameConfig.Save.AutosaveSeconds)
+			for _, player in ipairs(Players:GetPlayers()) do
+				PlayerDataService.save(player, false)
+			end
+		end
+	end)
+
+	-- flush on shutdown
+	game:BindToClose(function()
+		if RunService:IsStudio() then
+			return
+		end
+		for _, player in ipairs(Players:GetPlayers()) do
+			task.spawn(function()
+				PlayerDataService.save(player, true)
+			end)
+		end
+		task.wait(3)
+	end)
+end
+
+return PlayerDataService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="30">
+        <Properties>
+          <string name="Name">QuestService</string>
+          <string name="Source"><![CDATA[--!strict
+-- QuestService — Daily Dreams. Rolls 3 quests/day, tracks daily metrics that
+-- other services report via QuestService.bump(), and pays out on claim. Progress
+-- is always visible (no pure-RNG frustration). Token milestone → weekly cosmetic.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local ProgressionConfig = require(Shared.Config.ProgressionConfig)
+local Remotes = require(Shared.Remotes)
+local Util = require(Shared.Util)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local Rewards = require(Server.Rewards)
+
+local QuestService = {}
+
+local rng = Random.new()
+
+local function rollQuests()
+	local pool = table.clone(ProgressionConfig.QuestPool)
+	local out = {}
+	for _ = 1, math.min(ProgressionConfig.QuestCount, #pool) do
+		local i = rng:NextInteger(1, #pool)
+		local q = table.remove(pool, i)
+		table.insert(out, {
+			id = q.id, text = q.text, metric = q.metric, goal = q.goal,
+			stardust = q.stardust, tokens = q.tokens,
+			progress = 0, claimed = false,
+		})
+	end
+	return out
+end
+
+-- Ensure the player's quests match today; reset metrics on a new day.
+function QuestService.ensureDaily(player: Player)
+	local profile = PlayerData.get(player)
+	if not profile then return end
+	local today = Util.dayNumber()
+	if profile.quests.day ~= today then
+		profile.quests.day = today
+		profile.quests.list = rollQuests()
+		profile.dailyMetrics = {}
+		PlayerData.markDirty(player)
+	end
+end
+
+local function recompute(profile: any)
+	for _, q in ipairs(profile.quests.list) do
+		q.progress = math.min(q.goal, profile.dailyMetrics[q.metric] or 0)
+	end
+end
+
+function QuestService.sync(player: Player)
+	local profile = PlayerData.get(player)
+	if not profile then return end
+	Remotes.event("ProfileUpdated"):FireClient(player, {
+		quests = profile.quests,
+	})
+end
+
+-- Called by other services when the player does something quest-worthy.
+function QuestService.bump(player: Player, metric: string, amount: number)
+	local profile = PlayerData.get(player)
+	if not profile then return end
+	QuestService.ensureDaily(player)
+	profile.dailyMetrics[metric] = (profile.dailyMetrics[metric] or 0) + amount
+	recompute(profile)
+	PlayerData.markDirty(player)
+	QuestService.sync(player)
+end
+
+function QuestService.getQuests(player: Player): any
+	QuestService.ensureDaily(player)
+	local profile = PlayerData.get(player)
+	return profile and { day = profile.quests.day, quests = profile.quests.list, tokens = profile.quests.tokens } or nil
+end
+
+function QuestService.claim(player: Player, index: number): any
+	local profile = PlayerData.get(player)
+	if not profile then return { ok = false } end
+	QuestService.ensureDaily(player)
+	local q = profile.quests.list[index]
+	if not q then return { ok = false, reason = "no_quest" } end
+	if q.claimed then return { ok = false, reason = "claimed" } end
+	if q.progress < q.goal then return { ok = false, reason = "incomplete" } end
+
+	q.claimed = true
+	profile.quests.tokens += q.tokens
+	local summary = Rewards.apply(player, { stardust = q.stardust })
+
+	-- token milestone → guaranteed weekly cosmetic (visible progress)
+	local tr = ProgressionConfig.TokenReward
+	if profile.quests.tokens >= tr.at and not profile.cosmetics[tr.cosmetic] then
+		Rewards.apply(player, { cosmetic = tr.cosmetic })
+		profile.quests.tokens -= tr.at
+		Remotes.event("Toast"):FireClient(player, { text = "🎀 Token track complete: " .. tr.cosmetic .. "!" })
+	end
+
+	PlayerData.markDirty(player)
+	QuestService.sync(player)
+	return { ok = true, reward = summary, tokens = profile.quests.tokens }
+end
+
+function QuestService.start()
+	Remotes.func("GetQuests").OnServerInvoke = function(player)
+		return QuestService.getQuests(player)
+	end
+	Remotes.func("ClaimQuest").OnServerInvoke = function(player, index)
+		return QuestService.claim(player, tonumber(index) or 0)
+	end
+end
+
+return QuestService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="31">
+        <Properties>
+          <string name="Name">RateLimiter</string>
+          <string name="Source"><![CDATA[--!strict
+-- RateLimiter — token-bucket per (player, action). Cheap defense against remote
+-- spam / auto-clickers. Services call RateLimiter.check(player, "hatch", 5, 10)
+-- meaning "at most 5 per 10s". Returns true if the action is allowed.
+
+local Players = game:GetService("Players")
+
+local RateLimiter = {}
+
+type Bucket = { count: number, windowStart: number }
+local buckets: { [number]: { [string]: Bucket } } = {}
+
+function RateLimiter.check(player: Player, action: string, maxPerWindow: number, windowSeconds: number): boolean
+	local uid = player.UserId
+	buckets[uid] = buckets[uid] or {}
+	local b = buckets[uid][action]
+	local now = os.clock()
+	if not b or (now - b.windowStart) >= windowSeconds then
+		buckets[uid][action] = { count = 1, windowStart = now }
+		return true
+	end
+	if b.count >= maxPerWindow then
+		return false
+	end
+	b.count += 1
+	return true
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	buckets[player.UserId] = nil
+end)
+
+return RateLimiter
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="32">
+        <Properties>
+          <string name="Name">Rewards</string>
+          <string name="Source"><![CDATA[--!strict
+-- Rewards — single place that applies a reward table to a player. Used by Dawn
+-- Gift, Daily Dreams, and redeem codes so grants stay consistent everywhere.
+-- Reward shape: { stardust?, luckBoostMins?, stardustBoostMins?, premiumEgg?, cosmetic? }
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local StardustService = require(Server.StardustService)
+local Boosts = require(Server.Boosts)
+
+local Rewards = {}
+
+-- Applies `reward`, syncs the player, returns a human-readable summary string.
+function Rewards.apply(player: Player, reward: any): string
+	local profile = PlayerData.get(player)
+	if not profile then
+		return ""
+	end
+	local parts = {}
+
+	if reward.stardust and reward.stardust > 0 then
+		profile.stardust += reward.stardust
+		table.insert(parts, ("✨ %d Stardust"):format(reward.stardust))
+	end
+	if reward.luckBoostMins and reward.luckBoostMins > 0 then
+		Boosts.grantLuck(player, 2.0, reward.luckBoostMins)
+		table.insert(parts, ("🍀 x2 Luck (%dm)"):format(reward.luckBoostMins))
+	end
+	if reward.stardustBoostMins and reward.stardustBoostMins > 0 then
+		Boosts.grantStardust(player, 2.0, reward.stardustBoostMins)
+		table.insert(parts, ("🌊 x2 Stardust (%dm)"):format(reward.stardustBoostMins))
+	end
+	if reward.premiumEgg and reward.premiumEgg > 0 then
+		profile.pendingEggs += reward.premiumEgg
+		table.insert(parts, ("🥚 %d Premium Egg"):format(reward.premiumEgg))
+	end
+	if reward.cosmetic then
+		profile.cosmetics[reward.cosmetic] = true
+		table.insert(parts, ("🎀 %s"):format(tostring(reward.cosmetic)))
+	end
+
+	PlayerData.markDirty(player)
+	StardustService.sync(player)
+	Remotes.event("ProfileUpdated"):FireClient(player, {
+		stardust = profile.stardust,
+		pendingEggs = profile.pendingEggs,
+		cosmetics = profile.cosmetics,
+	})
+
+	return table.concat(parts, "  ")
+end
+
+return Rewards
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="33">
+        <Properties>
+          <string name="Name">StardustService</string>
+          <string name="Source"><![CDATA[--!strict
+-- StardustService — the Light Tide. Accrues Stardust over time from the player's
+-- Lumi collection, both online (tick) and offline (computed on join, capped 8h).
+-- Players collect the pooled tide; Auto-Collect pass collects it automatically.
+
+local Players = game:GetService("Players")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local GameConfig = require(Shared.Config.GameConfig)
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local LumiMath = require(Server.LumiMath)
+
+local StardustService = {}
+
+-- Per-session pooled, uncollected tide (kept out of the saved profile until
+-- collected so a crash never grants un-collected currency).
+local pool: { [number]: number } = {}
+
+-- Injected to avoid require cycles (Quest/Rewards depend on StardustService).
+local stardustMultFn: ((Player) -> number)? = nil
+local autoCollectFn: ((Player) -> boolean)? = nil
+local collectHook: ((Player) -> ())? = nil
+
+function StardustService.setMultiplierResolver(fn: (Player) -> number)
+	stardustMultFn = fn
+end
+function StardustService.setAutoCollectResolver(fn: (Player) -> boolean)
+	autoCollectFn = fn
+end
+function StardustService.setCollectHook(fn: (Player) -> ())
+	collectHook = fn
+end
+
+local function multFor(player: Player): number
+	return stardustMultFn and stardustMultFn(player) or 1.0
+end
+
+function StardustService.getPool(player: Player): number
+	return pool[player.UserId] or 0
+end
+
+-- Compute & grant offline tide once when the player joins.
+function StardustService.applyOffline(player: Player)
+	local profile = PlayerData.get(player)
+	if not profile then
+		return
+	end
+	local elapsed = math.max(0, os.time() - (profile.lastSeen or os.time()))
+	elapsed = math.min(elapsed, GameConfig.LightTide.OfflineCapSeconds)
+	if elapsed <= 0 then
+		return
+	end
+	local rate = LumiMath.totalTide(profile.lumis) * GameConfig.LightTide.OfflineEfficiency
+	local gained = math.floor(rate * elapsed * multFor(player))
+	if gained > 0 then
+		pool[player.UserId] = (pool[player.UserId] or 0) + gained
+		StardustService.syncPool(player)
+		Remotes.event("Toast"):FireClient(player, {
+			text = ("🌙 While you were away your Lumi gathered %d Stardust"):format(gained),
+		})
+	end
+end
+
+-- Move pooled tide into spendable Stardust. `manual` = player pressed Collect
+-- (counts toward the collect quest); auto-collect ticks pass false.
+function StardustService.collect(player: Player, manual: boolean?): number
+	local profile = PlayerData.get(player)
+	if not profile then
+		return 0
+	end
+	local amount = math.floor(pool[player.UserId] or 0)
+	if amount <= 0 then
+		return 0
+	end
+	pool[player.UserId] = 0
+	profile.stardust += amount
+	PlayerData.markDirty(player)
+	StardustService.syncPool(player)
+	StardustService.sync(player)
+	if manual and collectHook then
+		collectHook(player)
+	end
+	return amount
+end
+
+function StardustService.syncPool(player: Player)
+	Remotes.event("ProfileUpdated"):FireClient(player, { tidePool = math.floor(pool[player.UserId] or 0) })
+end
+
+function StardustService.sync(player: Player)
+	local profile = PlayerData.get(player)
+	if profile then
+		Remotes.event("ProfileUpdated"):FireClient(player, { stardust = profile.stardust })
+	end
+end
+
+function StardustService.start()
+	Remotes.event("CollectTide").OnServerEvent:Connect(function(player)
+		StardustService.collect(player, true)
+	end)
+
+	-- accrual tick
+	task.spawn(function()
+		while true do
+			task.wait(GameConfig.LightTide.TickSeconds)
+			for _, player in ipairs(Players:GetPlayers()) do
+				local profile = PlayerData.get(player)
+				if profile then
+					local rate = LumiMath.totalTide(profile.lumis) * multFor(player)
+					local add = rate * GameConfig.LightTide.TickSeconds
+					if add > 0 then
+						pool[player.UserId] = (pool[player.UserId] or 0) + add
+						if autoCollectFn and autoCollectFn(player) then
+							StardustService.collect(player)
+						else
+							StardustService.syncPool(player)
+						end
+					end
+				end
+			end
+		end
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		pool[player.UserId] = nil
+	end)
+end
+
+return StardustService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="34">
+        <Properties>
+          <string name="Name">TradeService</string>
+          <string name="Source"><![CDATA[--!strict
+-- TradeService — safe two-party Lumi trading. Server-authoritative:
+--   • ownership is re-validated at EXECUTION time (not just when offered), so a
+--     Lumi can't be duped by offering it in two places.
+--   • any change to an offer resets both confirmations.
+--   • a player can be in at most one session; equipped Lumi can't be offered.
+--   • swap is atomic — either both sides move or neither does.
+
+local Players = game:GetService("Players")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local IslandService = require(Server.IslandService)
+local RateLimiter = require(Server.RateLimiter)
+
+local TradeService = {}
+
+local MAX_OFFER = 4
+
+-- userId -> sessionId ; sessions[sessionId] = { a, b, offers = {[uid]=list}, confirmed = {} }
+local playerSession: { [number]: string } = {}
+local sessions: { [string]: any } = {}
+local pendingRequests: { [number]: number } = {} -- targetUserId -> requesterUserId
+
+local function toast(player: Player, text: string)
+	if player then
+		Remotes.event("Toast"):FireClient(player, { text = text })
+	end
+end
+
+local function sessionIdFor(a: number, b: number): string
+	return (a < b) and (a .. "_" .. b) or (b .. "_" .. a)
+end
+
+local function pushState(session: any)
+	for _, uid in ipairs({ session.a, session.b }) do
+		local player = Players:GetPlayerByUserId(uid)
+		if player then
+			Remotes.event("ProfileUpdated"):FireClient(player, {
+				trade = {
+					partner = (uid == session.a) and session.b or session.a,
+					yourOffer = session.offers[uid],
+					theirOffer = session.offers[(uid == session.a) and session.b or session.a],
+					yourConfirm = session.confirmed[uid],
+					theirConfirm = session.confirmed[(uid == session.a) and session.b or session.a],
+				},
+			})
+		end
+	end
+end
+
+local function endSession(session: any, reason: string?)
+	for _, uid in ipairs({ session.a, session.b }) do
+		playerSession[uid] = nil
+		local p = Players:GetPlayerByUserId(uid)
+		if p then
+			Remotes.event("ProfileUpdated"):FireClient(p, { trade = false })
+			if reason then toast(p, reason) end
+		end
+	end
+	sessions[sessionIdFor(session.a, session.b)] = nil
+end
+
+function TradeService.request(player: Player, targetUserId: number): any
+	if not RateLimiter.check(player, "traderq", 6, 20) then
+		return { ok = false, reason = "slow_down" }
+	end
+	if playerSession[player.UserId] then return { ok = false, reason = "in_trade" } end
+	local target = Players:GetPlayerByUserId(targetUserId)
+	if not target or target == player then return { ok = false, reason = "no_target" } end
+	if playerSession[targetUserId] then return { ok = false, reason = "target_busy" } end
+
+	pendingRequests[targetUserId] = player.UserId
+	toast(target, ("🤝 %s wants to trade — open Trade to accept"):format(player.Name))
+	return { ok = true }
+end
+
+function TradeService.respond(player: Player, accept: boolean): any
+	local requesterId = pendingRequests[player.UserId]
+	pendingRequests[player.UserId] = nil
+	if not requesterId then return { ok = false, reason = "no_request" } end
+	local requester = Players:GetPlayerByUserId(requesterId)
+	if not accept then
+		if requester then toast(requester, ("%s declined the trade"):format(player.Name)) end
+		return { ok = true, accepted = false }
+	end
+	if not requester then return { ok = false, reason = "requester_left" } end
+	if playerSession[player.UserId] or playerSession[requesterId] then
+		return { ok = false, reason = "busy" }
+	end
+
+	local session = {
+		a = requesterId, b = player.UserId,
+		offers = { [requesterId] = {}, [player.UserId] = {} },
+		confirmed = { [requesterId] = false, [player.UserId] = false },
+	}
+	sessions[sessionIdFor(session.a, session.b)] = session
+	playerSession[requesterId] = sessionIdFor(session.a, session.b)
+	playerSession[player.UserId] = sessionIdFor(session.a, session.b)
+	pushState(session)
+	return { ok = true, accepted = true }
+end
+
+function TradeService.setOffer(player: Player, uidList: { string }): any
+	local sid = playerSession[player.UserId]
+	local session = sid and sessions[sid]
+	if not session then return { ok = false, reason = "no_session" } end
+	local profile = PlayerData.get(player)
+	if not profile then return { ok = false } end
+
+	local clean = {}
+	local seen = {}
+	for _, uid in ipairs(uidList) do
+		uid = tostring(uid)
+		if not seen[uid] and profile.lumis[uid] and uid ~= profile.equipped then
+			seen[uid] = true
+			table.insert(clean, uid)
+			if #clean >= MAX_OFFER then break end
+		end
+	end
+	session.offers[player.UserId] = clean
+	-- any change invalidates both confirmations
+	session.confirmed[session.a] = false
+	session.confirmed[session.b] = false
+	pushState(session)
+	return { ok = true }
+end
+
+local function executeSwap(session: any): boolean
+	local pa = Players:GetPlayerByUserId(session.a)
+	local pb = Players:GetPlayerByUserId(session.b)
+	if not pa or not pb then return false end
+	local profA = PlayerData.get(pa)
+	local profB = PlayerData.get(pb)
+	if not profA or not profB then return false end
+
+	-- re-validate ownership NOW (dupe protection)
+	for _, uid in ipairs(session.offers[session.a]) do
+		if not profA.lumis[uid] or uid == profA.equipped then return false end
+	end
+	for _, uid in ipairs(session.offers[session.b]) do
+		if not profB.lumis[uid] or uid == profB.equipped then return false end
+	end
+
+	-- move A→B
+	for _, uid in ipairs(session.offers[session.a]) do
+		local lumi = profA.lumis[uid]
+		profA.lumis[uid] = nil
+		profB.lumis[uid] = lumi
+	end
+	-- move B→A
+	for _, uid in ipairs(session.offers[session.b]) do
+		local lumi = profB.lumis[uid]
+		profB.lumis[uid] = nil
+		profA.lumis[uid] = lumi
+	end
+
+	PlayerData.markDirty(pa)
+	PlayerData.markDirty(pb)
+	PlayerData.save(pa, true)
+	PlayerData.save(pb, true)
+
+	for _, p in ipairs({ pa, pb }) do
+		local prof = PlayerData.get(p)
+		Remotes.event("ProfileUpdated"):FireClient(p, { lumis = prof.lumis })
+		IslandService.recompute(p)
+		toast(p, "✅ Trade complete!")
+	end
+	return true
+end
+
+function TradeService.confirm(player: Player, confirmed: boolean): any
+	local sid = playerSession[player.UserId]
+	local session = sid and sessions[sid]
+	if not session then return { ok = false, reason = "no_session" } end
+	session.confirmed[player.UserId] = confirmed and true or false
+	pushState(session)
+
+	if session.confirmed[session.a] and session.confirmed[session.b] then
+		local ok = executeSwap(session)
+		endSession(session, ok and nil or "⚠️ Trade failed — items changed. Cancelled.")
+	end
+	return { ok = true }
+end
+
+function TradeService.cancel(player: Player): any
+	local sid = playerSession[player.UserId]
+	local session = sid and sessions[sid]
+	if session then
+		endSession(session, "❌ Trade cancelled")
+	end
+	return { ok = true }
+end
+
+function TradeService.start()
+	Remotes.func("TradeRequest").OnServerInvoke = function(player, targetUserId)
+		return TradeService.request(player, tonumber(targetUserId) or 0)
+	end
+	Remotes.func("TradeRespond").OnServerInvoke = function(player, accept)
+		return TradeService.respond(player, accept == true)
+	end
+	Remotes.func("TradeOffer").OnServerInvoke = function(player, uidList)
+		return TradeService.setOffer(player, typeof(uidList) == "table" and uidList or {})
+	end
+	Remotes.func("TradeConfirm").OnServerInvoke = function(player, confirmed)
+		return TradeService.confirm(player, confirmed == true)
+	end
+	Remotes.func("TradeCancel").OnServerInvoke = function(player)
+		return TradeService.cancel(player)
+	end
+
+	Players.PlayerRemoving:Connect(function(player)
+		pendingRequests[player.UserId] = nil
+		local sid = playerSession[player.UserId]
+		if sid and sessions[sid] then
+			endSession(sessions[sid], "❌ Partner left — trade cancelled")
+		end
+	end)
+end
+
+return TradeService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="35">
+        <Properties>
+          <string name="Name">WorldBuilder</string>
+          <string name="Source"><![CDATA[--!strict
+-- WorldBuilder — generates the starter world in code so the place is playable
+-- with zero manual building: a floating dreamcore island, spawn, a Dream Egg
+-- pedestal (hatch), a Feeding altar, an Ascend shrine, and a leaderboard pillar.
+-- Interactions use ProximityPrompts wired to the gameplay services.
+--
+-- Replace this with hand-built biomes later; the prompt hookups stay the same.
+
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local BiomeConfig = require(Shared.Config.BiomeConfig)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+local HatchService = require(Server.HatchService)
+local EvolutionService = require(Server.EvolutionService)
+local AscendService = require(Server.AscendService)
+local LeaderboardService = require(Server.LeaderboardService)
+local BiomeService = require(Server.BiomeService)
+
+local WorldBuilder = {}
+
+local INDIGO = Color3.fromRGB(40, 34, 74)
+local GLOW = Color3.fromRGB(150, 120, 255)
+local GOLD = Color3.fromRGB(255, 210, 110)
+
+local function part(props: any, parent: Instance): Part
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	for k, v in pairs(props) do
+		(p :: any)[k] = v
+	end
+	p.Parent = parent
+	return p
+end
+
+local function glowPillar(cframe: CFrame, color: Color3, label: string, parent: Instance): (Part, ProximityPrompt)
+	local pedestal = part({
+		Size = Vector3.new(6, 3, 6),
+		CFrame = cframe,
+		Color = INDIGO,
+		Material = Enum.Material.SmoothPlastic,
+	}, parent)
+	local orb = part({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.new(3, 3, 3),
+		CFrame = cframe * CFrame.new(0, 4, 0),
+		Color = color,
+		Material = Enum.Material.Neon,
+		Name = "Orb",
+	}, parent)
+	local light = Instance.new("PointLight")
+	light.Color = color
+	light.Brightness = 4
+	light.Range = 18
+	light.Parent = orb
+
+	local prompt = Instance.new("ProximityPrompt")
+	prompt.ActionText = label
+	prompt.ObjectText = "🌟"
+	prompt.HoldDuration = 0.3
+	prompt.MaxActivationDistance = 12
+	prompt.RequiresLineOfSight = false
+	prompt.Parent = orb
+
+	-- gentle bob
+	task.spawn(function()
+		local base = orb.CFrame
+		local t = 0
+		while orb.Parent do
+			t += 0.05
+			orb.CFrame = base * CFrame.new(0, math.sin(t) * 0.4, 0) * CFrame.Angles(0, 0.02, 0)
+			base = base * CFrame.Angles(0, 0.01, 0)
+			task.wait(0.05)
+		end
+	end)
+
+	return orb, prompt
+end
+
+function WorldBuilder.build()
+	if Workspace:FindFirstChild("DreamWorld") then
+		return -- idempotent
+	end
+	local world = Instance.new("Folder")
+	world.Name = "DreamWorld"
+	world.Parent = Workspace
+
+	-- floating island disc
+	local island = part({
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(4, 90, 90),
+		CFrame = CFrame.new(0, 0, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = INDIGO,
+		Material = Enum.Material.SmoothPlastic,
+		Name = "Island",
+	}, world)
+
+	-- a soft glow ring around the rim
+	for i = 0, 11 do
+		local a = math.rad(i * 30)
+		part({
+			Shape = Enum.PartType.Ball,
+			Size = Vector3.new(2.5, 2.5, 2.5),
+			CFrame = CFrame.new(math.cos(a) * 42, 2.2, math.sin(a) * 42),
+			Color = (i % 2 == 0) and GLOW or GOLD,
+			Material = Enum.Material.Neon,
+			Name = "RimGlow",
+		}, world)
+	end
+
+	-- spawn
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Size = Vector3.new(8, 1, 8)
+	spawn.CFrame = CFrame.new(0, 2.5, 20)
+	spawn.Color = GLOW
+	spawn.Material = Enum.Material.Neon
+	spawn.Anchored = true
+	spawn.Neutral = true
+	spawn.Parent = world
+
+	-- biome zones — walk onto one, then evolve, to steer the divergent path
+	local biomeFolder = Instance.new("Folder")
+	biomeFolder.Name = "Biomes"
+	biomeFolder.Parent = world
+	local biomeCount = #BiomeConfig.Order
+	for i, biomeId in ipairs(BiomeConfig.Order) do
+		local biome = BiomeConfig.get(biomeId)
+		local angle = math.rad((i - 1) * (360 / biomeCount))
+		local px, pz = math.cos(angle) * 30, math.sin(angle) * 30
+		-- tinted floor pad
+		local pad = part({
+			Size = Vector3.new(14, 1, 14),
+			CFrame = CFrame.new(px, 2.5, pz),
+			Color = biome.ground,
+			Material = Enum.Material.SmoothPlastic,
+			Name = "Pad_" .. biomeId,
+		}, biomeFolder)
+		part({
+			Shape = Enum.PartType.Ball,
+			Size = Vector3.new(2, 2, 2),
+			CFrame = CFrame.new(px, 5, pz),
+			Color = biome.accent,
+			Material = Enum.Material.Neon,
+			Name = "Accent",
+		}, biomeFolder)
+		-- name label
+		local bb = Instance.new("BillboardGui")
+		bb.Size = UDim2.fromOffset(180, 40)
+		bb.StudsOffset = Vector3.new(0, 4, 0)
+		bb.AlwaysOnTop = true
+		bb.Adornee = pad
+		bb.Parent = pad
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = biome.tag
+		lbl.Font = Enum.Font.FredokaOne
+		lbl.TextSize = 20
+		lbl.TextColor3 = biome.accent
+		lbl.TextStrokeTransparency = 0.4
+		lbl.Parent = bb
+		-- invisible trigger zone
+		local zone = part({
+			Size = Vector3.new(14, 8, 14),
+			CFrame = CFrame.new(px, 6, pz),
+			Transparency = 1,
+			CanCollide = false,
+			Name = "Zone_" .. biomeId,
+		}, biomeFolder)
+		BiomeService.registerZone(zone, biomeId)
+	end
+
+	-- interaction pillars
+	local _, hatchPrompt = glowPillar(CFrame.new(0, 2, -6), GLOW, "Hatch a Dream Egg", world)
+	local _, feedPrompt = glowPillar(CFrame.new(-16, 2, 0), Color3.fromRGB(120, 220, 150), "Feed your Lumi", world)
+	local _, ascendPrompt = glowPillar(CFrame.new(16, 2, 0), GOLD, "Ascend (Star Lumi)", world)
+
+	-- leaderboard pillar with a SurfaceGui the server keeps fresh
+	local board = part({
+		Size = Vector3.new(1, 20, 14),
+		CFrame = CFrame.new(0, 12, 40),
+		Color = INDIGO,
+		Material = Enum.Material.SmoothPlastic,
+		Name = "LeaderboardPillar",
+	}, world)
+	local sg = Instance.new("SurfaceGui")
+	sg.Face = Enum.NormalId.Back
+	sg.CanvasSize = Vector2.new(400, 560)
+	sg.Parent = board
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.fromScale(1, 1)
+	frame.BackgroundColor3 = Color3.fromRGB(18, 16, 34)
+	frame.Parent = sg
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 0, 60)
+	title.BackgroundTransparency = 1
+	title.Text = "🌟 Most Radiant Dreamers"
+	title.Font = Enum.Font.FredokaOne
+	title.TextSize = 30
+	title.TextColor3 = GOLD
+	title.Parent = frame
+	local listLabel = Instance.new("TextLabel")
+	listLabel.Position = UDim2.fromOffset(20, 70)
+	listLabel.Size = UDim2.new(1, -40, 1, -80)
+	listLabel.BackgroundTransparency = 1
+	listLabel.Font = Enum.Font.GothamMedium
+	listLabel.TextSize = 22
+	listLabel.TextColor3 = Color3.new(1, 1, 1)
+	listLabel.TextXAlignment = Enum.TextXAlignment.Left
+	listLabel.TextYAlignment = Enum.TextYAlignment.Top
+	listLabel.Text = "Loading…"
+	listLabel.Parent = frame
+
+	-- ── prompt wiring ──
+	hatchPrompt.Triggered:Connect(function(player)
+		HatchService.hatch(player, 1)
+	end)
+	feedPrompt.Triggered:Connect(function(player)
+		local profile = PlayerData.get(player)
+		if profile and profile.equipped then
+			EvolutionService.feed(player, profile.equipped)
+		end
+	end)
+	ascendPrompt.Triggered:Connect(function(player)
+		local profile = PlayerData.get(player)
+		if profile and profile.equipped then
+			AscendService.ascend(player, profile.equipped)
+		end
+	end)
+
+	-- keep the board fresh
+	task.spawn(function()
+		while board.Parent do
+			local top = LeaderboardService.getTop("Radiance")
+			local lines = {}
+			for i, e in ipairs(top) do
+				table.insert(lines, ("%d. %s — %d"):format(i, e.name, e.score))
+				if i >= 15 then break end
+			end
+			listLabel.Text = (#lines > 0) and table.concat(lines, "\n") or "Be the first to shine ✨"
+			task.wait(45)
+		end
+	end)
+
+	-- a pleasant default sky/lighting baseline (client refines per-tier)
+	Lighting.Ambient = Color3.fromRGB(50, 45, 85)
+	Lighting.OutdoorAmbient = Color3.fromRGB(50, 45, 85)
+	Lighting.Brightness = 2
+	Lighting.ClockTime = 18
+	if not Lighting:FindFirstChildOfClass("Atmosphere") then
+		local atmo = Instance.new("Atmosphere")
+		atmo.Density = 0.3
+		atmo.Color = Color3.fromRGB(90, 80, 140)
+		atmo.Parent = Lighting
+	end
+end
+
+return WorldBuilder
+]]></string>
+        </Properties>
+      </Item>
+    </Item>
+  </Item>
+  <Item class="StarterPlayer" referent="36">
+    <Properties>
+      <string name="Name">StarterPlayer</string>
+    </Properties>
+    <Item class="StarterPlayerScripts" referent="37">
+      <Properties>
+        <string name="Name">StarterPlayerScripts</string>
+      </Properties>
+      <Item class="LocalScript" referent="38">
+        <Properties>
+          <string name="Name">Client</string>
+          <string name="Source"><![CDATA[--!strict
+-- Client bootstrap (StarterPlayerScripts.Client). Builds the HUD, starts sound,
+-- mirrors the profile, and reacts to server events.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+
+local ClientState = require(script.ClientState)
+local UI = require(script.UI)
+local Starbloom = require(script.Starbloom)
+local IslandVisual = require(script.IslandVisual)
+local SoundManager = require(script.SoundManager)
+
+UI.build()
+SoundManager.start()
+
+-- pull a full snapshot first (covers reconnects / late joins)
+task.spawn(function()
+	local profile = Remotes.func("GetProfile"):InvokeServer()
+	if profile then
+		ClientState.patch(profile)
+		IslandVisual.applyTier(profile.islandTier or 0, false)
+	end
+end)
+
+Remotes.event("ProfileUpdated").OnClientEvent:Connect(function(payload)
+	ClientState.patch(payload)
+end)
+
+Remotes.event("StarbloomReveal").OnClientEvent:Connect(function(data)
+	Starbloom.play(data)
+end)
+
+Remotes.event("AscendReveal").OnClientEvent:Connect(function(data)
+	-- reuse the Starbloom cinematic, themed gold + a Star tier burst
+	Starbloom.play({
+		displayName = "⭐ " .. tostring(data.name) .. " enshrined!",
+		rarity = data.rarity,
+		mutation = "None",
+		stage = 4,
+		tier = 5,
+		colorR = data.colorR, colorG = data.colorG, colorB = data.colorB,
+	})
+	UI.toast(("🌌 Ascended! Account Stardust x%.2f  (%d stars)"):format(data.multiplier or 1, data.starCount or 0))
+end)
+
+Remotes.event("IslandTier").OnClientEvent:Connect(function(data)
+	IslandVisual.applyTier(data.tier or 0, data.leveledUp)
+end)
+
+Remotes.event("Codex").OnClientEvent:Connect(function(data)
+	ClientState.patch({
+		codex = data.discovered,
+		codexCount = data.count,
+		codexTotal = data.total,
+	})
+end)
+
+Remotes.event("DreamStorm").OnClientEvent:Connect(function(data)
+	ClientState.patch({ stormActive = data.active == true, seasonTag = data.season })
+end)
+
+Remotes.event("Toast").OnClientEvent:Connect(function(data)
+	if data and data.text then
+		UI.toast(data.text)
+	end
+end)
+
+print("[RaiseAStar] Client ready 🌟")
+]]></string>
+        </Properties>
+        <Item class="ModuleScript" referent="39">
+          <Properties>
+            <string name="Name">ClientState</string>
+            <string name="Source"><![CDATA[--!strict
+-- ClientState — a tiny local mirror of the server profile + a change signal.
+-- The UI subscribes; services patch it from ProfileUpdated payloads.
+
+local ClientState = {}
+
+ClientState.data = {
+	stardust = 0,
+	tidePool = 0,
+	lumis = {},
+	equipped = nil,
+	islandTier = 0,
+	stats = { hatches = 0, evolutions = 0 },
+	dawnGift = { streak = 0, index = 0 },
+	quests = { day = 0, list = {}, tokens = 0 },
+	ascend = { count = 0, multiplier = 1.0, stars = {} },
+	codex = {},
+	codexCount = 0,
+	codexTotal = 0,
+	cosmetics = {},
+	pendingEggs = 0,
+	trade = false,
+	stormActive = false,
+	seasonTag = "",
+	biome = "DawnMeadow",
+}
+
+local listeners: { (any) -> () } = {}
+local structuralListeners: { (any) -> () } = {}
+
+-- keys that change every tick (currency) — they should update the HUD but NOT
+-- trigger expensive panel rebuilds / server refetches.
+local CURRENCY_ONLY = { stardust = true, tidePool = true }
+
+function ClientState.subscribe(fn: (any) -> ()): () -> ()
+	table.insert(listeners, fn)
+	fn(ClientState.data)
+	return function()
+		for i, l in ipairs(listeners) do
+			if l == fn then table.remove(listeners, i) break end
+		end
+	end
+end
+
+-- Fires only when a non-currency ("structural") key changes — inventory, quests,
+-- codex, trade, equipped, ascend, etc. Panels use this to avoid per-tick rebuilds.
+function ClientState.subscribeStructural(fn: (any) -> ()): () -> ()
+	table.insert(structuralListeners, fn)
+	return function()
+		for i, l in ipairs(structuralListeners) do
+			if l == fn then table.remove(structuralListeners, i) break end
+		end
+	end
+end
+
+-- Merge a partial payload into local state and notify listeners.
+function ClientState.patch(payload: any)
+	if type(payload) ~= "table" then
+		return
+	end
+	local structural = false
+	for k, v in pairs(payload) do
+		ClientState.data[k] = v
+		if not CURRENCY_ONLY[k] then
+			structural = true
+		end
+	end
+	for _, l in ipairs(listeners) do
+		task.spawn(l, ClientState.data)
+	end
+	if structural then
+		for _, l in ipairs(structuralListeners) do
+			task.spawn(l, ClientState.data)
+		end
+	end
+end
+
+return ClientState
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="40">
+          <Properties>
+            <string name="Name">IslandVisual</string>
+            <string name="Source"><![CDATA[--!strict
+-- IslandVisual — makes island progression *visible* (GDD: growth reshapes the
+-- world, not just a number). The MVP drives Lighting by tier and pulses the
+-- atmosphere on a tier-up. Hook your real flora/terrain swaps into applyTier().
+
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+
+local IslandVisual = {}
+
+-- Per-tier ambience. Darker/cooler at low tiers → brighter/dreamier as you grow.
+local TIERS = {
+	[0] = { ambient = Color3.fromRGB(40, 38, 70),  brightness = 1.2, clock = 6.0,  fog = Color3.fromRGB(60, 55, 90) },
+	[1] = { ambient = Color3.fromRGB(55, 50, 95),  brightness = 1.6, clock = 6.5,  fog = Color3.fromRGB(80, 70, 120) },
+	[2] = { ambient = Color3.fromRGB(80, 70, 130), brightness = 2.0, clock = 17.5, fog = Color3.fromRGB(120, 90, 150) },
+	[3] = { ambient = Color3.fromRGB(120, 95, 170),brightness = 2.4, clock = 18.0, fog = Color3.fromRGB(160, 110, 190) },
+	[4] = { ambient = Color3.fromRGB(150, 120, 210),brightness = 2.8, clock = 18.5, fog = Color3.fromRGB(190, 140, 220) },
+	[5] = { ambient = Color3.fromRGB(180, 150, 240),brightness = 3.2, clock = 0.0,  fog = Color3.fromRGB(210, 170, 255) },
+}
+
+local function ensureAtmosphere(): Atmosphere
+	local a = Lighting:FindFirstChildOfClass("Atmosphere")
+	if not a then
+		a = Instance.new("Atmosphere")
+		a.Parent = Lighting
+	end
+	return a
+end
+
+function IslandVisual.applyTier(tier: number, leveledUp: boolean?)
+	local cfg = TIERS[math.clamp(tier, 0, 5)] or TIERS[0]
+	local a = ensureAtmosphere()
+
+	TweenService:Create(Lighting, TweenInfo.new(1.2), {
+		Ambient = cfg.ambient,
+		OutdoorAmbient = cfg.ambient,
+		Brightness = cfg.brightness,
+		ClockTime = cfg.clock,
+	}):Play()
+	TweenService:Create(a, TweenInfo.new(1.2), {
+		Color = cfg.fog,
+		Density = 0.3,
+		Glare = 0.2 + tier * 0.1,
+		Haze = 1 + tier,
+	}):Play()
+
+	-- a quick bloom pulse to sell the transformation on tier-up
+	if leveledUp then
+		local bloom = Lighting:FindFirstChildOfClass("BloomEffect") or Instance.new("BloomEffect", Lighting)
+		bloom.Intensity = 1
+		bloom.Size = 24
+		bloom.Threshold = 0.8
+		local pulse = TweenService:Create(bloom, TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, true), {
+			Intensity = 3,
+		})
+		pulse:Play()
+	end
+end
+
+return IslandVisual
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="41">
+          <Properties>
+            <string name="Name">Panels</string>
+            <string name="Source"><![CDATA[--!strict
+-- Panels — the secondary menus: Lumi inventory, Constellation, Daily Dreams,
+-- Dawn Gift, Codes, Leaderboard, Trade. Built with UILib; each refreshes from
+-- ClientState / server functions when opened. A right-side menu toggles them.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+local LumiConfig = require(Shared.Config.LumiConfig)
+local RarityConfig = require(Shared.Config.RarityConfig)
+local Util = require(Shared.Util)
+
+local Client = script.Parent
+local ClientState = require(Client.ClientState)
+local UILib = require(Client.UILib)
+
+local Panels = {}
+local T = UILib.Theme
+local player = Players.LocalPlayer
+
+local function clear(scroll: Instance)
+	for _, c in ipairs(scroll:GetChildren()) do
+		if c:IsA("GuiObject") then c:Destroy() end
+	end
+end
+
+local function rarityColor(id: string): Color3
+	local ok, r = pcall(RarityConfig.get, id)
+	return ok and r.color or Color3.new(1, 1, 1)
+end
+
+-- ── LUMI INVENTORY ──────────────────────────────
+local function buildInventory(screen: ScreenGui): (Frame, () -> ())
+	local frame, body = UILib.panel(screen, "📦 My Lumi", UDim2.fromOffset(380, 480))
+	local function refresh()
+		clear(body)
+		local data = ClientState.data
+		local any = false
+		for uid, l in pairs(data.lumis or {}) do
+			any = true
+			local row = UILib.row(body, 64)
+			local name = UILib.label(("%s  %s"):format(
+				(l.rarity ~= "Common") and ("[" .. l.rarity .. "]") or "",
+				LumiConfig.displayName(l.species, l.stage, l.path)), row)
+			name.Size = UDim2.new(1, -0, 0, 18)
+			name.TextColor3 = rarityColor(l.rarity)
+			name.Font = Enum.Font.FredokaOne
+			local sub = UILib.label(("Stage %d/4 · %s%s"):format(
+				l.stage,
+				(l.mutation ~= "None") and (l.mutation .. " · ") or "",
+				(uid == data.equipped) and "✅ Equipped" or ""), row)
+			sub.Position = UDim2.fromOffset(0, 20)
+			sub.TextSize = 12
+			sub.TextColor3 = Color3.fromRGB(190, 185, 220)
+
+			local btns = Instance.new("Frame")
+			btns.Position = UDim2.fromOffset(0, 38)
+			btns.Size = UDim2.new(1, 0, 0, 22)
+			btns.BackgroundTransparency = 1
+			btns.Parent = row
+			UILib.list(btns, 6, true)
+
+			local function mini(txt: string, color: Color3, cb: () -> ())
+				local b = Instance.new("TextButton")
+				b.Size = UDim2.fromOffset(84, 22)
+				b.BackgroundColor3 = color
+				b.Text = txt
+				b.Font = Enum.Font.GothamBold
+				b.TextSize = 12
+				b.TextColor3 = Color3.new(1, 1, 1)
+				b.Parent = btns
+				UILib.corner(b, 6)
+				b.Activated:Connect(cb)
+			end
+			if uid ~= data.equipped then
+				mini("Equip", T.ACCENT, function() Remotes.func("EquipLumi"):InvokeServer(uid) end)
+			end
+			mini("Feed", T.GREEN, function() Remotes.func("FeedLumi"):InvokeServer(uid) end)
+			if l.stage >= 4 then
+				mini("Ascend ⭐", T.GOLD, function() Remotes.func("AscendLumi"):InvokeServer(uid) end)
+			end
+			mini("Release ♻️", T.RED, function() Remotes.func("ReleaseLumi"):InvokeServer(uid) end)
+		end
+		if not any then
+			UILib.label("No Lumi yet — hatch a Dream Egg!", body)
+		end
+	end
+	return frame, refresh
+end
+
+-- ── CONSTELLATION (collection) ──────────────────
+local function buildCollection(screen: ScreenGui): (Frame, () -> ())
+	local frame, body = UILib.panel(screen, "📖 Constellation", UDim2.fromOffset(380, 480))
+	local function refresh()
+		clear(body)
+		local data = ClientState.data
+		local header = UILib.row(body, 40)
+		local pct = (data.codexTotal > 0) and math.floor((data.codexCount / data.codexTotal) * 100) or 0
+		local h = UILib.label(("Discovered %d / %d  (%d%%)"):format(data.codexCount or 0, data.codexTotal or 0, pct), header)
+		h.Font = Enum.Font.FredokaOne
+		h.TextColor3 = T.GOLD
+
+		for speciesId in pairs(LumiConfig.Species) do
+			local row = UILib.row(body, 44)
+			local name = UILib.label(LumiConfig.displayName(speciesId, 1), row)
+			name.Font = Enum.Font.FredokaOne
+			name.Size = UDim2.new(1, 0, 0, 18)
+			local marks = {}
+			for _, rid in ipairs(RarityConfig.Order) do
+				local discovered = (data.codex or {})[speciesId .. ":" .. rid]
+				table.insert(marks, discovered and rid:sub(1, 1) or "·")
+			end
+			local sub = UILib.label(table.concat(marks, " "), row)
+			sub.Position = UDim2.fromOffset(0, 22)
+			sub.TextSize = 13
+			sub.TextColor3 = Color3.fromRGB(180, 175, 210)
+		end
+	end
+	return frame, refresh
+end
+
+-- ── DAILY DREAMS (quests) ───────────────────────
+local function buildQuests(screen: ScreenGui): (Frame, () -> ())
+	local frame, body = UILib.panel(screen, "📋 Daily Dreams", UDim2.fromOffset(380, 440))
+	local function refresh()
+		clear(body)
+		local q = ClientState.data.quests or { list = {}, tokens = 0 }
+		UILib.label(("🎟️ Tokens: %d"):format(q.tokens or 0), body).TextColor3 = T.GOLD
+		for i, quest in ipairs(q.list or {}) do
+			local row = UILib.row(body, 58)
+			local name = UILib.label(quest.text, row)
+			name.Size = UDim2.new(1, -90, 0, 18)
+			-- progress bar
+			local barBg = Instance.new("Frame")
+			barBg.Position = UDim2.fromOffset(0, 30)
+			barBg.Size = UDim2.new(1, -90, 0, 12)
+			barBg.BackgroundColor3 = T.DARK
+			barBg.Parent = row
+			UILib.corner(barBg, 6)
+			local frac = math.clamp((quest.progress or 0) / math.max(1, quest.goal), 0, 1)
+			local fill = Instance.new("Frame")
+			fill.Size = UDim2.fromScale(frac, 1)
+			fill.BackgroundColor3 = T.GREEN
+			fill.BorderSizePixel = 0
+			fill.Parent = barBg
+			UILib.corner(fill, 6)
+			local plabel = UILib.label(("%d/%d"):format(quest.progress or 0, quest.goal), row)
+			plabel.Position = UDim2.fromOffset(0, 30)
+			plabel.Size = UDim2.new(1, -90, 0, 12)
+			plabel.TextSize = 11
+			plabel.TextXAlignment = Enum.TextXAlignment.Center
+
+			local claim = Instance.new("TextButton")
+			claim.AnchorPoint = Vector2.new(1, 0.5)
+			claim.Position = UDim2.new(1, 0, 0.5, 0)
+			claim.Size = UDim2.fromOffset(80, 34)
+			local done = (quest.progress or 0) >= quest.goal
+			claim.BackgroundColor3 = quest.claimed and Color3.fromRGB(90, 85, 110) or (done and T.GOLD or T.PANEL)
+			claim.Text = quest.claimed and "Claimed" or (done and ("+" .. quest.stardust) or "…")
+			claim.Font = Enum.Font.GothamBold
+			claim.TextSize = 13
+			claim.TextColor3 = done and not quest.claimed and T.DARK or Color3.new(1, 1, 1)
+			claim.Active = done and not quest.claimed
+			claim.Parent = row
+			UILib.corner(claim, 8)
+			if done and not quest.claimed then
+				claim.Activated:Connect(function()
+					Remotes.func("ClaimQuest"):InvokeServer(i)
+				end)
+			end
+		end
+	end
+	return frame, refresh
+end
+
+-- ── DAWN GIFT ───────────────────────────────────
+local function buildDawnGift(screen: ScreenGui): (Frame, () -> ())
+	local frame, body = UILib.panel(screen, "🎁 Dawn Gift", UDim2.fromOffset(340, 300))
+	local function refresh()
+		clear(body)
+		task.spawn(function()
+			local s = Remotes.func("GetDawnGift"):InvokeServer()
+			if not s then return end
+			UILib.label(("🔥 Streak: %d days"):format(s.streak or 0), body).TextColor3 = T.GOLD
+			local rowPrev = UILib.row(body, 44)
+			local rw = s.preview or {}
+			UILib.label(("Next: ✨%d%s"):format(rw.stardust or 0, rw.premiumEgg and "  🥚" or ""), rowPrev)
+			local claim = UILib.button(s.canClaim and "Claim today's gift ✨" or "Come back tomorrow 🌙",
+				s.canClaim and T.GOLD or Color3.fromRGB(90, 85, 110), body)
+			claim.TextColor3 = s.canClaim and T.DARK or Color3.new(1, 1, 1)
+			claim.Active = s.canClaim
+			if s.canClaim then
+				claim.Activated:Connect(function()
+					local r = Remotes.func("ClaimDawnGift"):InvokeServer()
+					if r and r.ok then refresh() end
+				end)
+			end
+		end)
+	end
+	return frame, refresh
+end
+
+-- ── CODES ───────────────────────────────────────
+local function buildCodes(screen: ScreenGui): (Frame, () -> ())
+	local frame, body = UILib.panel(screen, "🎟️ Codes", UDim2.fromOffset(340, 240))
+	local function refresh()
+		clear(body)
+		local box = Instance.new("TextBox")
+		box.Size = UDim2.new(1, 0, 0, 40)
+		box.BackgroundColor3 = T.PANEL
+		box.PlaceholderText = "Enter a code…"
+		box.Text = ""
+		box.Font = Enum.Font.Gotham
+		box.TextSize = 16
+		box.TextColor3 = Color3.new(1, 1, 1)
+		box.ClearTextOnFocus = false
+		box.Parent = body
+		UILib.corner(box, 8)
+		local result = UILib.label("", body)
+		result.TextXAlignment = Enum.TextXAlignment.Center
+		local btn = UILib.button("Redeem", T.ACCENT, body)
+		btn.Activated:Connect(function()
+			local r = Remotes.func("RedeemCode"):InvokeServer(box.Text)
+			if r and r.ok then
+				result.Text = "✅ " .. (r.reward or "Redeemed!")
+				result.TextColor3 = T.GREEN
+			else
+				local reason = r and r.reason or "error"
+				local msg = ({ invalid = "Invalid code", used = "Already used", slow_down = "Slow down!" })[reason] or reason
+				result.Text = "❌ " .. msg
+				result.TextColor3 = T.RED
+			end
+		end)
+	end
+	return frame, refresh
+end
+
+-- ── LEADERBOARD ─────────────────────────────────
+local function buildLeaderboard(screen: ScreenGui): (Frame, () -> ())
+	local frame, body = UILib.panel(screen, "🏆 Leaderboard", UDim2.fromOffset(340, 460))
+	local function refresh()
+		clear(body)
+		UILib.label("Loading…", body)
+		task.spawn(function()
+			local top = Remotes.func("GetLeaderboard"):InvokeServer("Radiance")
+			clear(body)
+			if not top or #top == 0 then
+				UILib.label("Be the first to shine ✨", body)
+				return
+			end
+			for i, e in ipairs(top) do
+				local row = UILib.row(body, 36)
+				local l = UILib.label(("%d.  %s"):format(i, e.name), row)
+				l.Size = UDim2.new(1, -80, 1, 0)
+				if i <= 3 then l.TextColor3 = T.GOLD end
+				local score = UILib.label(Util.abbreviate(e.score), row)
+				score.AnchorPoint = Vector2.new(1, 0)
+				score.Position = UDim2.new(1, 0, 0, 0)
+				score.Size = UDim2.fromOffset(76, 22)
+				score.TextXAlignment = Enum.TextXAlignment.Right
+			end
+		end)
+	end
+	return frame, refresh
+end
+
+-- ── TRADE ───────────────────────────────────────
+local function buildTrade(screen: ScreenGui): (Frame, () -> ())
+	local frame, body = UILib.panel(screen, "🤝 Trade", UDim2.fromOffset(400, 500))
+	local selected: { [string]: boolean } = {}
+
+	local function refresh()
+		clear(body)
+		local trade = ClientState.data.trade
+		if type(trade) ~= "table" then
+			-- no active session: pending accept + invite others
+			UILib.label("Accept an incoming request:", body)
+			local rowA = UILib.row(body, 40)
+			UILib.list(rowA, 6, true)
+			local acc = Instance.new("TextButton")
+			acc.Size = UDim2.fromOffset(140, 24); acc.BackgroundColor3 = T.GREEN
+			acc.Text = "Accept request"; acc.Font = Enum.Font.GothamBold; acc.TextSize = 13
+			acc.TextColor3 = Color3.new(1,1,1); acc.Parent = rowA; UILib.corner(acc, 6)
+			acc.Activated:Connect(function() Remotes.func("TradeRespond"):InvokeServer(true); refresh() end)
+			local dec = Instance.new("TextButton")
+			dec.Size = UDim2.fromOffset(90, 24); dec.BackgroundColor3 = T.RED
+			dec.Text = "Decline"; dec.Font = Enum.Font.GothamBold; dec.TextSize = 13
+			dec.TextColor3 = Color3.new(1,1,1); dec.Parent = rowA; UILib.corner(dec, 6)
+			dec.Activated:Connect(function() Remotes.func("TradeRespond"):InvokeServer(false) end)
+
+			UILib.label("Invite a player:", body)
+			for _, other in ipairs(Players:GetPlayers()) do
+				if other ~= player then
+					local row = UILib.row(body, 36)
+					UILib.label(other.DisplayName, row).Size = UDim2.new(1, -100, 1, 0)
+					local inv = Instance.new("TextButton")
+					inv.AnchorPoint = Vector2.new(1, 0.5)
+					inv.Position = UDim2.new(1, 0, 0.5, 0)
+					inv.Size = UDim2.fromOffset(90, 28)
+					inv.BackgroundColor3 = T.ACCENT
+					inv.Text = "Invite"; inv.Font = Enum.Font.GothamBold; inv.TextSize = 13
+					inv.TextColor3 = Color3.new(1,1,1); inv.Parent = row; UILib.corner(inv, 6)
+					inv.Activated:Connect(function() Remotes.func("TradeRequest"):InvokeServer(other.UserId) end)
+				end
+			end
+			return
+		end
+
+		-- active session
+		local partner = Players:GetPlayerByUserId(trade.partner)
+		UILib.label(("Trading with %s"):format(partner and partner.DisplayName or "?"), body).TextColor3 = T.GOLD
+		UILib.label(("Their offer: %d Lumi %s"):format(#(trade.theirOffer or {}),
+			trade.theirConfirm and "✅" or "…"), body).TextColor3 = T.GREEN
+
+		UILib.label("Your Lumi (tap to offer, max 4):", body)
+		for uid, l in pairs(ClientState.data.lumis or {}) do
+			if uid ~= ClientState.data.equipped then
+				local row = UILib.row(body, 32)
+				local on = selected[uid]
+				row.BackgroundColor3 = on and T.ACCENT or T.ROW
+				local lbl = UILib.label(("%s %s"):format(l.rarity, LumiConfig.displayName(l.species, l.stage, l.path)), row)
+				lbl.Size = UDim2.new(1, 0, 1, 0)
+				local btn = Instance.new("TextButton")
+				btn.Size = UDim2.fromScale(1,1); btn.BackgroundTransparency = 1; btn.Text = ""
+				btn.Parent = row
+				btn.Activated:Connect(function()
+					selected[uid] = not selected[uid]
+					refresh()
+				end)
+			end
+		end
+
+		local updateBtn = UILib.button("Update Offer", T.ACCENT, body)
+		updateBtn.Activated:Connect(function()
+			local list = {}
+			for uid, on in pairs(selected) do if on then table.insert(list, uid) end end
+			Remotes.func("TradeOffer"):InvokeServer(list)
+		end)
+		local confirmBtn = UILib.button(trade.yourConfirm and "✅ Confirmed (tap to undo)" or "Confirm Trade",
+			trade.yourConfirm and T.GREEN or T.GOLD, body)
+		confirmBtn.TextColor3 = trade.yourConfirm and Color3.new(1,1,1) or T.DARK
+		confirmBtn.Activated:Connect(function()
+			Remotes.func("TradeConfirm"):InvokeServer(not trade.yourConfirm)
+		end)
+		local cancelBtn = UILib.button("Cancel", T.RED, body)
+		cancelBtn.Activated:Connect(function()
+			selected = {}
+			Remotes.func("TradeCancel"):InvokeServer()
+		end)
+	end
+	return frame, refresh
+end
+
+-- ── ASSEMBLY ────────────────────────────────────
+function Panels.build(screen: ScreenGui)
+	local defs = {
+		{ icon = "📦", title = "Lumi",         build = buildInventory },
+		{ icon = "📖", title = "Constellation",build = buildCollection },
+		{ icon = "📋", title = "Dreams",       build = buildQuests },
+		{ icon = "🎁", title = "Gift",         build = buildDawnGift },
+		{ icon = "🏆", title = "Ranks",        build = buildLeaderboard },
+		{ icon = "🤝", title = "Trade",        build = buildTrade },
+		{ icon = "🎟️", title = "Codes",        build = buildCodes },
+	}
+
+	-- right-side menu column
+	local menu = Instance.new("Frame")
+	menu.AnchorPoint = Vector2.new(1, 0.5)
+	menu.Position = UDim2.new(1, -12, 0.5, 0)
+	menu.Size = UDim2.fromOffset(56, #defs * 60)
+	menu.BackgroundTransparency = 1
+	menu.Parent = screen
+	UILib.list(menu, 6)
+
+	local frames = {}
+	local refreshers = {}
+	for _, def in ipairs(defs) do
+		local frame, refresh = def.build(screen)
+		frames[def.title] = frame
+		refreshers[def.title] = refresh
+
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.fromOffset(56, 54)
+		b.BackgroundColor3 = T.DARK
+		b.BackgroundTransparency = 0.1
+		b.Text = def.icon .. "\n" .. def.title
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 11
+		b.TextColor3 = Color3.new(1, 1, 1)
+		b.Parent = menu
+		UILib.corner(b, 12)
+		b.Activated:Connect(function()
+			local wasOpen = frame.Visible
+			for _, f in pairs(frames) do f.Visible = false end
+			frame.Visible = not wasOpen
+			if frame.Visible then refresh() end
+		end)
+	end
+
+	-- live-refresh open panels only on structural changes (not currency ticks),
+	-- and never auto-refresh input/expensive panels (they refetch on open).
+	local NO_AUTO = { Gift = true, Ranks = true, Codes = true }
+	ClientState.subscribeStructural(function()
+		for title, frame in pairs(frames) do
+			if frame.Visible and not NO_AUTO[title] then
+				refreshers[title]()
+			end
+		end
+	end)
+end
+
+return Panels
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="42">
+          <Properties>
+            <string name="Name">PhotoMode</string>
+            <string name="Source"><![CDATA[--!strict
+-- PhotoMode — hides the HUD and shows a clean "Share your Dream" frame with a
+-- discreet watermark, so every screenshot is free marketing (GDD viralité).
+-- Roblox has no screenshot API, so we prep the clean shot + prompt the player to
+-- capture (default screenshot hotkey). Toggled from the HUD camera button.
+
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+
+local PhotoMode = {}
+
+local player = Players.LocalPlayer
+local active = false
+local overlay: ScreenGui? = nil
+local hidden: { ScreenGui } = {}
+
+local function setHudVisible(visible: boolean)
+	local pg = player:WaitForChild("PlayerGui")
+	if visible then
+		for _, gui in ipairs(hidden) do
+			if gui and gui.Parent then gui.Enabled = true end
+		end
+		hidden = {}
+	else
+		hidden = {}
+		for _, gui in ipairs(pg:GetChildren()) do
+			if gui:IsA("ScreenGui") and gui.Enabled and gui.Name ~= "PhotoOverlay" then
+				gui.Enabled = false
+				table.insert(hidden, gui)
+			end
+		end
+	end
+end
+
+function PhotoMode.toggle()
+	active = not active
+	if active then
+		setHudVisible(false)
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+		end)
+
+		overlay = Instance.new("ScreenGui")
+		overlay.Name = "PhotoOverlay"
+		overlay.IgnoreGuiInset = true
+		overlay.ResetOnSpawn = false
+		overlay.Parent = player:WaitForChild("PlayerGui")
+
+		-- discreet watermark (bottom-right)
+		local wm = Instance.new("TextLabel")
+		wm.AnchorPoint = Vector2.new(1, 1)
+		wm.Position = UDim2.new(1, -16, 1, -12)
+		wm.Size = UDim2.fromOffset(220, 28)
+		wm.BackgroundTransparency = 1
+		wm.Text = "Raise a Star 🌟 · Lumica"
+		wm.Font = Enum.Font.FredokaOne
+		wm.TextSize = 20
+		wm.TextColor3 = Color3.fromRGB(255, 230, 160)
+		wm.TextXAlignment = Enum.TextXAlignment.Right
+		wm.TextStrokeTransparency = 0.4
+		wm.Parent = overlay
+
+		-- exit button (top-right)
+		local exit = Instance.new("TextButton")
+		exit.AnchorPoint = Vector2.new(1, 0)
+		exit.Position = UDim2.new(1, -16, 0, 16)
+		exit.Size = UDim2.fromOffset(150, 36)
+		exit.BackgroundColor3 = Color3.fromRGB(20, 18, 38)
+		exit.BackgroundTransparency = 0.2
+		exit.Text = "✕ Exit Photo"
+		exit.Font = Enum.Font.GothamBold
+		exit.TextSize = 15
+		exit.TextColor3 = Color3.new(1, 1, 1)
+		exit.Parent = overlay
+		local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 10); c.Parent = exit
+		exit.Activated:Connect(PhotoMode.toggle)
+
+		local tip = Instance.new("TextLabel")
+		tip.AnchorPoint = Vector2.new(0.5, 0)
+		tip.Position = UDim2.fromScale(0.5, 0.03)
+		tip.Size = UDim2.fromOffset(420, 26)
+		tip.BackgroundTransparency = 1
+		tip.Text = "📸 Frame your Dream and screenshot to share!"
+		tip.Font = Enum.Font.GothamMedium
+		tip.TextSize = 16
+		tip.TextColor3 = Color3.fromRGB(240, 238, 255)
+		tip.TextStrokeTransparency = 0.5
+		tip.Parent = overlay
+	else
+		if overlay then overlay:Destroy() overlay = nil end
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
+		end)
+		setHudVisible(true)
+	end
+end
+
+return PhotoMode
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="43">
+          <Properties>
+            <string name="Name">SoundManager</string>
+            <string name="Source"><![CDATA[--!strict
+-- SoundManager — the sonic identity (GDD: a distinct sound is part of the brand).
+-- Plays a soft looping dream-ambient bed and a 3-4 note signature "twinkle" motif
+-- on join. Swap the placeholder SoundIds for your composed assets later.
+
+local SoundService = game:GetService("SoundService")
+
+local SoundManager = {}
+
+-- Set these to your uploaded audio ids when ready.
+local AMBIENT_SOUND_ID = 0
+local MOTIF_NOTE_ID = 0 -- a single celesta/bell note; motif is built by re-pitching it
+
+local function bellNote(pitch: number, volume: number)
+	local s = Instance.new("Sound")
+	s.SoundId = MOTIF_NOTE_ID > 0 and ("rbxassetid://" .. MOTIF_NOTE_ID) or "rbxasset://sounds/electronicpingshort.wav"
+	s.PlaybackSpeed = pitch
+	s.Volume = volume
+	s.Parent = SoundService
+	s:Play()
+	game:GetService("Debris"):AddItem(s, 3)
+end
+
+-- the signature logo sound — reuse it on the title, Dawn Gift, etc.
+function SoundManager.playMotif()
+	local pitches = { 1.0, 1.25, 1.5, 2.0 }
+	task.spawn(function()
+		for _, p in ipairs(pitches) do
+			bellNote(p, 0.4)
+			task.wait(0.16)
+		end
+	end)
+end
+
+function SoundManager.start()
+	local ambient = Instance.new("Sound")
+	ambient.Name = "DreamAmbient"
+	ambient.SoundId = AMBIENT_SOUND_ID > 0 and ("rbxassetid://" .. AMBIENT_SOUND_ID) or "rbxasset://sounds/uuhhh.mp3"
+	ambient.Looped = true
+	ambient.Volume = AMBIENT_SOUND_ID > 0 and 0.25 or 0 -- muted until a real bed is set
+	ambient.Parent = SoundService
+	if AMBIENT_SOUND_ID > 0 then
+		ambient:Play()
+	end
+
+	task.delay(1.5, SoundManager.playMotif)
+end
+
+return SoundManager
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="44">
+          <Properties>
+            <string name="Name">Starbloom</string>
+            <string name="Source"><![CDATA[--!strict
+-- Starbloom — the evolution reveal cinematic. THE clippable moment (GDD).
+-- Escalation: dim → light gathers → rising chime ladder → shimmer-burst →
+-- new form name + rarity-colored shockwave. Intensity scales with `tier` (1..5).
+--
+-- Built fully in code (ScreenGui + TweenService + procedural Sound ramp) so it
+-- works with zero pre-made assets. Swap in real VFX/SFX assets later by setting
+-- CHIME_SOUND_ID / BURST_SOUND_ID and parenting particle emitters to the Lumi.
+
+local TweenService = game:GetService("TweenService")
+local SoundService = game:GetService("SoundService")
+local Players = game:GetService("Players")
+
+local Starbloom = {}
+
+-- Optional real SFX (leave 0 to use the procedural chime ramp).
+local CHIME_SOUND_ID = 0
+local BURST_SOUND_ID = 0
+
+local player = Players.LocalPlayer
+
+local function playChimeLadder(tier: number)
+	-- a rising ladder of notes; more notes + brighter for higher tiers
+	local notes = 4 + tier * 2
+	local base = 0.85
+	task.spawn(function()
+		for i = 1, notes do
+			local s = Instance.new("Sound")
+			s.SoundId = CHIME_SOUND_ID > 0 and ("rbxassetid://" .. CHIME_SOUND_ID) or "rbxasset://sounds/electronicpingshort.wav"
+			s.Volume = 0.35 + 0.05 * tier
+			s.PlaybackSpeed = base + (i / notes) * (0.9 + tier * 0.15)
+			s.Parent = SoundService
+			s:Play()
+			game:GetService("Debris"):AddItem(s, 2)
+			task.wait(0.07 + 0.005 * (notes - i)) -- accelerate slightly = tension
+		end
+	end)
+end
+
+local function playBurst(tier: number)
+	local s = Instance.new("Sound")
+	s.SoundId = BURST_SOUND_ID > 0 and ("rbxassetid://" .. BURST_SOUND_ID) or "rbxasset://sounds/impact_water.mp3"
+	s.Volume = 0.5 + 0.08 * tier
+	s.PlaybackSpeed = 1.0 + 0.1 * tier
+	s.Parent = SoundService
+	s:Play()
+	game:GetService("Debris"):AddItem(s, 4)
+end
+
+-- data: { displayName, rarity, mutation, stage, tier, colorR/G/B }
+function Starbloom.play(data: any)
+	local tier = math.clamp(tonumber(data.tier) or 1, 1, 5)
+	local color = Color3.new(data.colorR or 1, data.colorG or 1, data.colorB or 1)
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "StarbloomReveal"
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 50
+	gui.ResetOnSpawn = false
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	-- 1) DIM
+	local dim = Instance.new("Frame")
+	dim.Size = UDim2.fromScale(1, 1)
+	dim.BackgroundColor3 = Color3.fromRGB(8, 6, 20)
+	dim.BackgroundTransparency = 1
+	dim.BorderSizePixel = 0
+	dim.Parent = gui
+	TweenService:Create(dim, TweenInfo.new(0.5), { BackgroundTransparency = 0.35 }):Play()
+
+	-- 2) LIGHT GATHERS (a core that grows)
+	local core = Instance.new("Frame")
+	core.AnchorPoint = Vector2.new(0.5, 0.5)
+	core.Position = UDim2.fromScale(0.5, 0.45)
+	core.Size = UDim2.fromOffset(0, 0)
+	core.BackgroundColor3 = color
+	core.BackgroundTransparency = 0.1
+	core.BorderSizePixel = 0
+	core.Parent = gui
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = core
+	local glow = Instance.new("UIStroke")
+	glow.Color = color
+	glow.Thickness = 2 + tier
+	glow.Transparency = 0.2
+	glow.Parent = core
+
+	local gatherTime = 0.5 + tier * 0.18
+	playChimeLadder(tier)
+	local gatherSize = 60 + tier * 18
+	TweenService:Create(core, TweenInfo.new(gatherTime, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+		Size = UDim2.fromOffset(gatherSize, gatherSize),
+	}):Play()
+
+	task.wait(gatherTime)
+
+	-- 3) BURST + shockwave
+	playBurst(tier)
+	local flash = Instance.new("Frame")
+	flash.Size = UDim2.fromScale(1, 1)
+	flash.BackgroundColor3 = color
+	flash.BackgroundTransparency = 0.0
+	flash.BorderSizePixel = 0
+	flash.Parent = gui
+	TweenService:Create(flash, TweenInfo.new(0.45), { BackgroundTransparency = 1 }):Play()
+
+	local wave = Instance.new("Frame")
+	wave.AnchorPoint = Vector2.new(0.5, 0.5)
+	wave.Position = UDim2.fromScale(0.5, 0.45)
+	wave.Size = UDim2.fromOffset(gatherSize, gatherSize)
+	wave.BackgroundTransparency = 1
+	wave.BorderSizePixel = 0
+	wave.Parent = gui
+	local waveCorner = Instance.new("UICorner")
+	waveCorner.CornerRadius = UDim.new(1, 0)
+	waveCorner.Parent = wave
+	local waveStroke = Instance.new("UIStroke")
+	waveStroke.Color = color
+	waveStroke.Thickness = 6 + tier * 2
+	waveStroke.Parent = wave
+	TweenService:Create(wave, TweenInfo.new(0.7, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Size = UDim2.fromScale(1.6, 1.6),
+	}):Play()
+	TweenService:Create(waveStroke, TweenInfo.new(0.7), { Transparency = 1 }):Play()
+
+	-- 4) NEW FORM LABEL
+	local label = Instance.new("TextLabel")
+	label.AnchorPoint = Vector2.new(0.5, 0.5)
+	label.Position = UDim2.fromScale(0.5, 0.72)
+	label.Size = UDim2.fromScale(0.8, 0.16)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.FredokaOne
+	label.TextScaled = true
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextStrokeColor3 = color
+	label.TextStrokeTransparency = 0
+	local rarityTag = (data.rarity and data.rarity ~= "Common") and ("[" .. data.rarity .. "] ") or ""
+	local mutTag = (data.mutation and data.mutation ~= "None") and (data.mutation .. " ") or ""
+	label.Text = ("🌟 %s%s%s"):format(rarityTag, mutTag, tostring(data.displayName or "Evolved!"))
+	label.TextTransparency = 1
+	label.Parent = gui
+	TweenService:Create(label, TweenInfo.new(0.4), { TextTransparency = 0 }):Play()
+
+	-- 5) settle + cleanup
+	task.delay(1.8 + tier * 0.15, function()
+		for _, child in ipairs(gui:GetChildren()) do
+			if child:IsA("GuiObject") then
+				TweenService:Create(child, TweenInfo.new(0.4), { BackgroundTransparency = 1 }):Play()
+			end
+			if child:IsA("TextLabel") then
+				TweenService:Create(child, TweenInfo.new(0.4), { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+			end
+		end
+		task.wait(0.5)
+		gui:Destroy()
+	end)
+end
+
+return Starbloom
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="45">
+          <Properties>
+            <string name="Name">UI</string>
+            <string name="Source"><![CDATA[--!strict
+-- UI — a code-built HUD so the MVP runs with zero manual Studio GUI work.
+-- HUD: Stardust counter, Light Tide pool + Collect, Hatch, Feed (equipped), Shop.
+-- Shop panel: live-priced passes & products via GetShopInfo / PromptPurchase.
+-- Replace with a designed UI later; the remote calls stay identical.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = require(Shared.Remotes)
+local LumiConfig = require(Shared.Config.LumiConfig)
+local BiomeConfig = require(Shared.Config.BiomeConfig)
+local Util = require(Shared.Util)
+
+local Client = script.Parent
+local ClientState = require(Client.ClientState)
+local Panels = require(Client.Panels)
+local PhotoMode = require(Client.PhotoMode)
+
+local UI = {}
+
+local player = Players.LocalPlayer
+
+local DARK = Color3.fromRGB(20, 18, 38)
+local PANEL = Color3.fromRGB(34, 30, 60)
+local ACCENT = Color3.fromRGB(150, 120, 255)
+local GOLD = Color3.fromRGB(255, 210, 110)
+
+local function corner(p: Instance, r: number?)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 12)
+	c.Parent = p
+	return c
+end
+
+local function pad(p: Instance, n: number)
+	local u = Instance.new("UIPadding")
+	u.PaddingTop = UDim.new(0, n); u.PaddingBottom = UDim.new(0, n)
+	u.PaddingLeft = UDim.new(0, n); u.PaddingRight = UDim.new(0, n)
+	u.Parent = p
+end
+
+local function button(text: string, color: Color3, parent: Instance): TextButton
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, 0, 0, 44)
+	b.BackgroundColor3 = color
+	b.Text = text
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.FredokaOne
+	b.TextSize = 18
+	b.AutoButtonColor = true
+	b.Parent = parent
+	corner(b)
+	return b
+end
+
+local shopFrame: Frame? = nil
+
+local function buildShop(screen: ScreenGui)
+	local frame = Instance.new("Frame")
+	frame.Name = "Shop"
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = UDim2.fromOffset(360, 460)
+	frame.BackgroundColor3 = DARK
+	frame.Visible = false
+	frame.Parent = screen
+	corner(frame, 16)
+	pad(frame, 14)
+	shopFrame = frame
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -40, 0, 36)
+	title.BackgroundTransparency = 1
+	title.Text = "✨ Dream Shop"
+	title.Font = Enum.Font.FredokaOne
+	title.TextSize = 24
+	title.TextColor3 = GOLD
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = frame
+
+	local close = Instance.new("TextButton")
+	close.AnchorPoint = Vector2.new(1, 0)
+	close.Position = UDim2.new(1, 0, 0, 0)
+	close.Size = UDim2.fromOffset(32, 32)
+	close.BackgroundColor3 = Color3.fromRGB(200, 80, 90)
+	close.Text = "✕"
+	close.Font = Enum.Font.GothamBold
+	close.TextColor3 = Color3.new(1, 1, 1)
+	close.Parent = frame
+	corner(close, 8)
+	close.Activated:Connect(function() frame.Visible = false end)
+
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Position = UDim2.fromOffset(0, 44)
+	scroll.Size = UDim2.new(1, 0, 1, -44)
+	scroll.BackgroundTransparency = 1
+	scroll.BorderSizePixel = 0
+	scroll.ScrollBarThickness = 4
+	scroll.CanvasSize = UDim2.new()
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.Parent = frame
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 8)
+	list.Parent = scroll
+
+	-- populate from live shop info
+	task.spawn(function()
+		local info = Remotes.func("GetShopInfo"):InvokeServer()
+		if not info then return end
+
+		local function section(headerText: string)
+			local h = Instance.new("TextLabel")
+			h.Size = UDim2.new(1, 0, 0, 24)
+			h.BackgroundTransparency = 1
+			h.Text = headerText
+			h.Font = Enum.Font.GothamBold
+			h.TextSize = 14
+			h.TextColor3 = ACCENT
+			h.TextXAlignment = Enum.TextXAlignment.Left
+			h.Parent = scroll
+		end
+
+		local function entry(name: string, price: number, configured: boolean, onBuy: () -> ())
+			local row = Instance.new("Frame")
+			row.Size = UDim2.new(1, 0, 0, 50)
+			row.BackgroundColor3 = PANEL
+			row.Parent = scroll
+			corner(row, 10)
+			pad(row, 8)
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Size = UDim2.new(1, -90, 1, 0)
+			lbl.BackgroundTransparency = 1
+			lbl.Text = name
+			lbl.Font = Enum.Font.Gotham
+			lbl.TextSize = 15
+			lbl.TextColor3 = Color3.new(1, 1, 1)
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextWrapped = true
+			lbl.Parent = row
+
+			local buy = Instance.new("TextButton")
+			buy.AnchorPoint = Vector2.new(1, 0.5)
+			buy.Position = UDim2.new(1, 0, 0.5, 0)
+			buy.Size = UDim2.fromOffset(80, 34)
+			buy.BackgroundColor3 = configured and GOLD or Color3.fromRGB(90, 85, 110)
+			buy.Text = configured and ("R$ " .. tostring(price)) or "setup"
+			buy.Font = Enum.Font.FredokaOne
+			buy.TextSize = 14
+			buy.TextColor3 = configured and DARK or Color3.new(1, 1, 1)
+			buy.Active = configured
+			buy.Parent = row
+			corner(buy, 8)
+			if configured then
+				buy.Activated:Connect(onBuy)
+			end
+		end
+
+		section("Game Passes")
+		for key, p in pairs(info.passes) do
+			entry(p.name, p.price, p.configured, function()
+				Remotes.func("PromptPurchase"):InvokeServer("pass", key)
+			end)
+		end
+		section("Dream Eggs & Stardust")
+		for key, p in pairs(info.products) do
+			entry(p.name, p.price, p.configured, function()
+				Remotes.func("PromptPurchase"):InvokeServer("product", key)
+			end)
+		end
+	end)
+end
+
+function UI.build()
+	local screen = Instance.new("ScreenGui")
+	screen.Name = "RaiseAStarHUD"
+	screen.ResetOnSpawn = false
+	screen.IgnoreGuiInset = false
+	screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screen.Parent = player:WaitForChild("PlayerGui")
+
+	-- top-left currency cluster
+	local top = Instance.new("Frame")
+	top.Position = UDim2.fromOffset(12, 12)
+	top.Size = UDim2.fromOffset(230, 112)
+	top.BackgroundColor3 = DARK
+	top.BackgroundTransparency = 0.1
+	top.Parent = screen
+	corner(top, 14)
+	pad(top, 10)
+	local topList = Instance.new("UIListLayout")
+	topList.Padding = UDim.new(0, 4)
+	topList.Parent = top
+
+	local stardustLabel = Instance.new("TextLabel")
+	stardustLabel.Size = UDim2.new(1, 0, 0, 26)
+	stardustLabel.BackgroundTransparency = 1
+	stardustLabel.Font = Enum.Font.FredokaOne
+	stardustLabel.TextSize = 20
+	stardustLabel.TextColor3 = GOLD
+	stardustLabel.TextXAlignment = Enum.TextXAlignment.Left
+	stardustLabel.Text = "✨ 0"
+	stardustLabel.Parent = top
+
+	local tideBtn = button("🌊 Collect Tide: 0", ACCENT, top)
+	tideBtn.Size = UDim2.new(1, 0, 0, 32)
+	tideBtn.TextSize = 14
+
+	local biomeLabel = Instance.new("TextLabel")
+	biomeLabel.Size = UDim2.new(1, 0, 0, 20)
+	biomeLabel.BackgroundTransparency = 1
+	biomeLabel.Font = Enum.Font.GothamMedium
+	biomeLabel.TextSize = 13
+	biomeLabel.TextColor3 = Color3.fromRGB(200, 195, 230)
+	biomeLabel.TextXAlignment = Enum.TextXAlignment.Left
+	biomeLabel.Text = "📍 Dawn Meadow"
+	biomeLabel.Parent = top
+
+	-- Dream Storm banner (top-center, shown only during a storm)
+	local stormBanner = Instance.new("TextLabel")
+	stormBanner.AnchorPoint = Vector2.new(0.5, 0)
+	stormBanner.Position = UDim2.fromScale(0.5, 0.04)
+	stormBanner.Size = UDim2.fromOffset(360, 34)
+	stormBanner.BackgroundColor3 = Color3.fromRGB(90, 60, 160)
+	stormBanner.BackgroundTransparency = 0.05
+	stormBanner.Text = "🌠 DREAM STORM — luck & tide surged!"
+	stormBanner.Font = Enum.Font.FredokaOne
+	stormBanner.TextSize = 16
+	stormBanner.TextColor3 = Color3.new(1, 1, 1)
+	stormBanner.Visible = false
+	stormBanner.Parent = screen
+	corner(stormBanner, 10)
+
+	-- bottom action bar
+	local bar = Instance.new("Frame")
+	bar.AnchorPoint = Vector2.new(0.5, 1)
+	bar.Position = UDim2.new(0.5, 0, 1, -14)
+	bar.Size = UDim2.fromOffset(476, 56)
+	bar.BackgroundColor3 = DARK
+	bar.BackgroundTransparency = 0.1
+	bar.Parent = screen
+	corner(bar, 16)
+	pad(bar, 8)
+	local barList = Instance.new("UIListLayout")
+	barList.FillDirection = Enum.FillDirection.Horizontal
+	barList.Padding = UDim.new(0, 8)
+	barList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	barList.Parent = bar
+
+	local function barButton(text: string, color: Color3): TextButton
+		local b = button(text, color, bar)
+		b.Size = UDim2.new(0, 108, 1, 0)
+		return b
+	end
+	local hatchBtn = barButton("🥚 Hatch", Color3.fromRGB(110, 90, 200))
+	local feedBtn = barButton("🍬 Feed", Color3.fromRGB(90, 170, 120))
+	local shopBtn = barButton("🛒 Shop", GOLD)
+	shopBtn.TextColor3 = DARK
+	local photoBtn = barButton("📸 Photo", Color3.fromRGB(80, 120, 200))
+
+	buildShop(screen)
+	Panels.build(screen)
+
+	photoBtn.Activated:Connect(function()
+		PhotoMode.toggle()
+	end)
+
+	-- ── wiring ──
+	tideBtn.Activated:Connect(function()
+		Remotes.event("CollectTide"):FireServer()
+	end)
+	hatchBtn.Activated:Connect(function()
+		local res = Remotes.func("Hatch"):InvokeServer(1)
+		if res and not res.ok and res.reason == "not_enough_stardust" then
+			UI.toast("Not enough Stardust to hatch (need 150)")
+		end
+	end)
+	feedBtn.Activated:Connect(function()
+		local uid = ClientState.data.equipped
+		if not uid then UI.toast("No Lumi equipped") return end
+		local res = Remotes.func("FeedLumi"):InvokeServer(uid)
+		if res and not res.ok then
+			if res.reason == "not_enough_stardust" then UI.toast("Not enough Stardust to feed")
+			elseif res.reason == "max_stage" then UI.toast("This Lumi is already a Star ⭐") end
+		end
+	end)
+	shopBtn.Activated:Connect(function()
+		if shopFrame then shopFrame.Visible = not shopFrame.Visible end
+	end)
+
+	-- ── reactive updates ──
+	ClientState.subscribe(function(data)
+		stardustLabel.Text = "✨ " .. Util.abbreviate(data.stardust or 0)
+		tideBtn.Text = "🌊 Collect Tide: " .. Util.abbreviate(data.tidePool or 0)
+		local uid = data.equipped
+		if uid and data.lumis and data.lumis[uid] then
+			local l = data.lumis[uid]
+			feedBtn.Text = "🍬 Feed\n" .. LumiConfig.displayName(l.species, l.stage, l.path)
+		else
+			feedBtn.Text = "🍬 Feed"
+		end
+		local eggs = data.pendingEggs or 0
+		hatchBtn.Text = (eggs > 0) and ("🥚 Hatch\n✨ x" .. eggs .. " premium") or "🥚 Hatch"
+		stormBanner.Visible = data.stormActive == true
+		local biome = BiomeConfig.get(data.biome or "DawnMeadow")
+		biomeLabel.Text = "📍 " .. biome.name
+	end)
+end
+
+-- lightweight toast
+local toastGui: ScreenGui? = nil
+function UI.toast(text: string)
+	if not toastGui then
+		toastGui = Instance.new("ScreenGui")
+		toastGui.Name = "Toasts"
+		toastGui.ResetOnSpawn = false
+		toastGui.Parent = player:WaitForChild("PlayerGui")
+	end
+	local t = Instance.new("TextLabel")
+	t.AnchorPoint = Vector2.new(0.5, 0)
+	t.Position = UDim2.fromScale(0.5, 0.12)
+	t.Size = UDim2.fromOffset(360, 40)
+	t.BackgroundColor3 = DARK
+	t.BackgroundTransparency = 0.1
+	t.Text = text
+	t.Font = Enum.Font.Gotham
+	t.TextSize = 15
+	t.TextColor3 = Color3.new(1, 1, 1)
+	t.TextWrapped = true
+	t.Parent = toastGui
+	corner(t, 10)
+	game:GetService("TweenService"):Create(t, TweenInfo.new(0.3), { BackgroundTransparency = 0.1 }):Play()
+	task.delay(2.6, function()
+		game:GetService("TweenService"):Create(t, TweenInfo.new(0.4), { BackgroundTransparency = 1, TextTransparency = 1 }):Play()
+		task.wait(0.5)
+		t:Destroy()
+	end)
+end
+
+return UI
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="46">
+          <Properties>
+            <string name="Name">UILib</string>
+            <string name="Source"><![CDATA[--!strict
+-- UILib — shared UI builders + theme so panels stay consistent.
+
+local UILib = {}
+
+UILib.Theme = {
+	DARK = Color3.fromRGB(20, 18, 38),
+	PANEL = Color3.fromRGB(34, 30, 60),
+	ROW = Color3.fromRGB(44, 38, 74),
+	ACCENT = Color3.fromRGB(150, 120, 255),
+	GOLD = Color3.fromRGB(255, 210, 110),
+	GREEN = Color3.fromRGB(120, 200, 150),
+	RED = Color3.fromRGB(210, 90, 100),
+	TEXT = Color3.fromRGB(240, 238, 255),
+}
+
+function UILib.corner(inst: Instance, r: number?)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 12)
+	c.Parent = inst
+	return c
+end
+
+function UILib.pad(inst: Instance, n: number)
+	local u = Instance.new("UIPadding")
+	u.PaddingTop = UDim.new(0, n); u.PaddingBottom = UDim.new(0, n)
+	u.PaddingLeft = UDim.new(0, n); u.PaddingRight = UDim.new(0, n)
+	u.Parent = inst
+	return u
+end
+
+function UILib.list(inst: Instance, padding: number?, horizontal: boolean?)
+	local l = Instance.new("UIListLayout")
+	l.Padding = UDim.new(0, padding or 8)
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	l.FillDirection = horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+	l.Parent = inst
+	return l
+end
+
+function UILib.label(text: string, parent: Instance): TextLabel
+	local t = Instance.new("TextLabel")
+	t.BackgroundTransparency = 1
+	t.Text = text
+	t.Font = Enum.Font.GothamMedium
+	t.TextSize = 15
+	t.TextColor3 = UILib.Theme.TEXT
+	t.TextXAlignment = Enum.TextXAlignment.Left
+	t.TextWrapped = true
+	t.Size = UDim2.new(1, 0, 0, 22)
+	t.Parent = parent
+	return t
+end
+
+function UILib.button(text: string, color: Color3, parent: Instance): TextButton
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, 0, 0, 40)
+	b.BackgroundColor3 = color
+	b.Text = text
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.FredokaOne
+	b.TextSize = 16
+	b.AutoButtonColor = true
+	b.Parent = parent
+	UILib.corner(b, 10)
+	return b
+end
+
+-- A centered modal panel with title + close button. Returns (frame, body Scroll).
+function UILib.panel(screen: ScreenGui, titleText: string, size: UDim2): (Frame, ScrollingFrame)
+	local frame = Instance.new("Frame")
+	frame.Name = titleText
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = size
+	frame.BackgroundColor3 = UILib.Theme.DARK
+	frame.Visible = false
+	frame.Parent = screen
+	UILib.corner(frame, 16)
+	UILib.pad(frame, 14)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -40, 0, 34)
+	title.BackgroundTransparency = 1
+	title.Text = titleText
+	title.Font = Enum.Font.FredokaOne
+	title.TextSize = 22
+	title.TextColor3 = UILib.Theme.GOLD
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = frame
+
+	local close = Instance.new("TextButton")
+	close.AnchorPoint = Vector2.new(1, 0)
+	close.Position = UDim2.new(1, 0, 0, 0)
+	close.Size = UDim2.fromOffset(32, 32)
+	close.BackgroundColor3 = UILib.Theme.RED
+	close.Text = "✕"
+	close.Font = Enum.Font.GothamBold
+	close.TextColor3 = Color3.new(1, 1, 1)
+	close.Parent = frame
+	UILib.corner(close, 8)
+	close.Activated:Connect(function() frame.Visible = false end)
+
+	local body = Instance.new("ScrollingFrame")
+	body.Position = UDim2.fromOffset(0, 42)
+	body.Size = UDim2.new(1, 0, 1, -42)
+	body.BackgroundTransparency = 1
+	body.BorderSizePixel = 0
+	body.ScrollBarThickness = 4
+	body.CanvasSize = UDim2.new()
+	body.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	body.Parent = frame
+	UILib.list(body, 8)
+
+	return frame, body
+end
+
+function UILib.row(parent: Instance, height: number?): Frame
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, height or 48)
+	row.BackgroundColor3 = UILib.Theme.ROW
+	row.Parent = parent
+	UILib.corner(row, 10)
+	UILib.pad(row, 8)
+	return row
+end
+
+return UILib
+]]></string>
+          </Properties>
+        </Item>
+      </Item>
+    </Item>
+  </Item>
+</roblox>
