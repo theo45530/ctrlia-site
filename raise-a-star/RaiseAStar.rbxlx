@@ -826,6 +826,7 @@ local LeaderboardService = require(script.LeaderboardService)
 local TradeService = require(script.TradeService)
 local EventService = require(script.EventService)
 local BiomeService = require(script.BiomeService)
+local PetService = require(script.PetService)
 local Multipliers = require(script.Multipliers)
 local WorldBuilder = require(script.WorldBuilder)
 
@@ -846,6 +847,7 @@ LeaderboardService.start()
 TradeService.start()
 EventService.start()
 BiomeService.start()
+PetService.start()
 
 -- 3) inject cross-service resolvers/hooks (kept out of requires to avoid cycles)
 StardustService.setMultiplierResolver(Multipliers.stardust)
@@ -909,6 +911,17 @@ local function onPlayerAdded(player: Player)
 		active = EventService.isStorm(),
 		season = EventService.currentSeasonTag(),
 	})
+
+	-- spawn the visible Lumi companion + a short welcome tutorial
+	PetService.refresh(player)
+	task.spawn(function()
+		task.wait(2)
+		Remotes.event("Toast"):FireClient(player, { text = "🌟 Welcome to Lumica! This glowing buddy beside you is your Lumi." })
+		task.wait(4)
+		Remotes.event("Toast"):FireClient(player, { text = "🍬 Press Feed (or the Feed pillar) to grow it — watch the Starbloom!" })
+		task.wait(4)
+		Remotes.event("Toast"):FireClient(player, { text = "📍 Stand on a biome pad before it evolves to choose its path." })
+	end)
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
@@ -2260,6 +2273,206 @@ return Multipliers
       </Item>
       <Item class="ModuleScript" referent="29">
         <Properties>
+          <string name="Name">PetService</string>
+          <string name="Source"><![CDATA[--!strict
+-- PetService — spawns a VISIBLE Lumi companion that follows the player and
+-- reflects their equipped Lumi (rarity color, stage size, mutation tint, name).
+-- Built from primitives (glowing body + big cute eyes) so it needs no 3D assets;
+-- swap in a real MeshPart later by replacing buildBody(). Rebuilds when the
+-- equipped Lumi changes or evolves; a Heartbeat loop makes it float alongside you.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local RarityConfig = require(Shared.Config.RarityConfig)
+local MutationConfig = require(Shared.Config.MutationConfig)
+local LumiConfig = require(Shared.Config.LumiConfig)
+
+local Server = script.Parent
+local PlayerData = require(Server.PlayerDataService)
+
+local PetService = {}
+
+type PetRec = { model: Model, sig: string }
+local pets: { [number]: PetRec } = {}
+local folder: Folder
+
+local function ball(size: number, color: Color3, material: Enum.Material): Part
+	local p = Instance.new("Part")
+	p.Shape = Enum.PartType.Ball
+	p.Size = Vector3.new(size, size, size)
+	p.Color = color
+	p.Material = material
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CastShadow = false
+	return p
+end
+
+-- Build a cute Lumi model. `lumi` = the equipped Lumi data.
+local function buildBody(lumi: any): Model
+	local rarity = RarityConfig.get(lumi.rarity)
+	local mutation = MutationConfig.get(lumi.mutation)
+	local color = rarity.color
+	if mutation.tint then
+		color = color:Lerp(mutation.tint, 0.5)
+	end
+
+	local s = 2.0 + (lumi.stage - 1) * 0.55 -- grows as it evolves
+	local r = s / 2
+
+	local model = Instance.new("Model")
+	model.Name = "Lumi"
+
+	local body = ball(s, color, Enum.Material.Neon)
+	body.Name = "Body"
+	body.CFrame = CFrame.new(0, 0, 0)
+	body.Parent = model
+	model.PrimaryPart = body
+
+	local light = Instance.new("PointLight")
+	light.Color = color
+	light.Brightness = 3
+	light.Range = 10
+	light.Parent = body
+
+	-- eyes (white) + pupils (dark) on the +Z face
+	for _, side in ipairs({ -1, 1 }) do
+		local eye = ball(s * 0.36, Color3.fromRGB(255, 255, 255), Enum.Material.SmoothPlastic)
+		eye.Name = "Eye"
+		eye.CFrame = CFrame.new(side * r * 0.42, r * 0.18, r * 0.82)
+		eye.Parent = model
+		local pupil = ball(s * 0.17, Color3.fromRGB(30, 26, 45), Enum.Material.SmoothPlastic)
+		pupil.Name = "Pupil"
+		pupil.CFrame = CFrame.new(side * r * 0.42, r * 0.18, r * 0.98)
+		pupil.Parent = model
+	end
+
+	-- little rosy cheeks for cuteness
+	for _, side in ipairs({ -1, 1 }) do
+		local cheek = ball(s * 0.2, Color3.fromRGB(255, 150, 170), Enum.Material.Neon)
+		cheek.Transparency = 0.35
+		cheek.CFrame = CFrame.new(side * r * 0.7, -r * 0.05, r * 0.7)
+		cheek.Parent = model
+	end
+
+	-- floating name tag
+	local tagPart = model.PrimaryPart
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.fromOffset(190, 44)
+	bb.StudsOffset = Vector3.new(0, r + 1.6, 0)
+	bb.AlwaysOnTop = true
+	bb.Parent = tagPart
+	local nameLbl = Instance.new("TextLabel")
+	nameLbl.Size = UDim2.fromScale(1, 1)
+	nameLbl.BackgroundTransparency = 1
+	nameLbl.Font = Enum.Font.FredokaOne
+	nameLbl.TextScaled = true
+	nameLbl.TextColor3 = Color3.new(1, 1, 1)
+	nameLbl.TextStrokeColor3 = color
+	nameLbl.TextStrokeTransparency = 0
+	local tag = (lumi.rarity ~= "Common") and ("[" .. lumi.rarity .. "] ") or ""
+	nameLbl.Text = tag .. LumiConfig.displayName(lumi.species, lumi.stage, lumi.path)
+	nameLbl.Parent = bb
+
+	return model
+end
+
+local function signature(lumi: any): string
+	return table.concat({ lumi.uid, lumi.stage, lumi.rarity, lumi.mutation, lumi.path or "-" }, "|")
+end
+
+-- (Re)build the pet if the equipped Lumi changed.
+function PetService.refresh(player: Player)
+	local profile = PlayerData.get(player)
+	if not profile then return end
+	local uid = profile.equipped
+	local lumi = uid and profile.lumis[uid]
+
+	local rec = pets[player.UserId]
+	if not lumi then
+		if rec then rec.model:Destroy() pets[player.UserId] = nil end
+		return
+	end
+
+	local sig = signature(lumi)
+	if rec and rec.sig == sig and rec.model.Parent then
+		return -- unchanged
+	end
+	if rec then rec.model:Destroy() end
+
+	local model = buildBody(lumi)
+	model.Parent = folder
+	-- place near the character to start
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then
+		model:PivotTo((root :: BasePart).CFrame * CFrame.new(3, 2, 1))
+	end
+	pets[player.UserId] = { model = model, sig = sig }
+end
+
+function PetService.start()
+	folder = Instance.new("Folder")
+	folder.Name = "Lumis"
+	folder.Parent = Workspace
+
+	-- follow loop
+	local elapsed = 0
+	RunService.Heartbeat:Connect(function(dt)
+		elapsed += dt
+		for userId, rec in pairs(pets) do
+			local player = Players:GetPlayerByUserId(userId)
+			local char = player and player.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if root and rec.model.PrimaryPart then
+				local bob = math.sin(elapsed * 2 + userId) * 0.35
+				local target = (root :: BasePart).CFrame * CFrame.new(3, 2.4 + bob, 1.5)
+				local current = rec.model:GetPivot()
+				rec.model:PivotTo(current:Lerp(target, math.clamp(dt * 6, 0, 1)))
+			end
+		end
+	end)
+
+	-- keep pets in sync with the equipped Lumi (cheap poll + on spawn)
+	local function hook(player: Player)
+		player.CharacterAdded:Connect(function()
+			task.wait(0.5)
+			PetService.refresh(player)
+		end)
+		if player.Character then
+			PetService.refresh(player)
+		end
+	end
+	for _, p in ipairs(Players:GetPlayers()) do hook(p) end
+	Players.PlayerAdded:Connect(hook)
+
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			for _, player in ipairs(Players:GetPlayers()) do
+				PetService.refresh(player)
+			end
+		end
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		local rec = pets[player.UserId]
+		if rec then rec.model:Destroy() end
+		pets[player.UserId] = nil
+	end)
+end
+
+return PetService
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="30">
+        <Properties>
           <string name="Name">PlayerDataService</string>
           <string name="Source"><![CDATA[--!strict
 -- PlayerDataService — load/save player profiles with a single DataStore,
@@ -2530,7 +2743,7 @@ return PlayerDataService
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="30">
+      <Item class="ModuleScript" referent="31">
         <Properties>
           <string name="Name">QuestService</string>
           <string name="Source"><![CDATA[--!strict
@@ -2650,7 +2863,7 @@ return QuestService
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="31">
+      <Item class="ModuleScript" referent="32">
         <Properties>
           <string name="Name">RateLimiter</string>
           <string name="Source"><![CDATA[--!strict
@@ -2689,7 +2902,7 @@ return RateLimiter
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="32">
+      <Item class="ModuleScript" referent="33">
         <Properties>
           <string name="Name">Rewards</string>
           <string name="Source"><![CDATA[--!strict
@@ -2752,7 +2965,7 @@ return Rewards
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="33">
+      <Item class="ModuleScript" referent="34">
         <Properties>
           <string name="Name">StardustService</string>
           <string name="Source"><![CDATA[--!strict
@@ -2891,7 +3104,7 @@ return StardustService
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="34">
+      <Item class="ModuleScript" referent="35">
         <Properties>
           <string name="Name">TradeService</string>
           <string name="Source"><![CDATA[--!strict
@@ -3122,7 +3335,7 @@ return TradeService
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="35">
+      <Item class="ModuleScript" referent="36">
         <Properties>
           <string name="Name">WorldBuilder</string>
           <string name="Source"><![CDATA[--!strict
@@ -3175,23 +3388,44 @@ local function glowPillar(cframe: CFrame, color: Color3, label: string, parent: 
 	}, parent)
 	local orb = part({
 		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(3, 3, 3),
-		CFrame = cframe * CFrame.new(0, 4, 0),
+		Size = Vector3.new(2, 2, 2),
+		CFrame = cframe * CFrame.new(0, 3.5, 0),
 		Color = color,
 		Material = Enum.Material.Neon,
 		Name = "Orb",
 	}, parent)
 	local light = Instance.new("PointLight")
 	light.Color = color
-	light.Brightness = 4
-	light.Range = 18
+	light.Brightness = 1.5
+	light.Range = 12
 	light.Parent = orb
+
+	-- big readable label so you know what each station does
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.fromOffset(240, 52)
+	bb.StudsOffset = Vector3.new(0, 3, 0)
+	bb.AlwaysOnTop = true
+	bb.Adornee = orb
+	bb.Parent = orb
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundColor3 = Color3.fromRGB(20, 18, 38)
+	lbl.BackgroundTransparency = 0.25
+	lbl.Text = label
+	lbl.Font = Enum.Font.FredokaOne
+	lbl.TextScaled = true
+	lbl.TextColor3 = Color3.new(1, 1, 1)
+	lbl.TextStrokeTransparency = 0.4
+	lbl.Parent = bb
+	local uic = Instance.new("UICorner")
+	uic.CornerRadius = UDim.new(0, 10)
+	uic.Parent = lbl
 
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = label
 	prompt.ObjectText = "🌟"
 	prompt.HoldDuration = 0.3
-	prompt.MaxActivationDistance = 12
+	prompt.MaxActivationDistance = 14
 	prompt.RequiresLineOfSight = false
 	prompt.Parent = orb
 
@@ -3228,13 +3462,13 @@ function WorldBuilder.build()
 		Name = "Island",
 	}, world)
 
-	-- a soft glow ring around the rim
+	-- a soft glow ring around the rim (small, decorative — not blinding)
 	for i = 0, 11 do
 		local a = math.rad(i * 30)
 		part({
 			Shape = Enum.PartType.Ball,
-			Size = Vector3.new(2.5, 2.5, 2.5),
-			CFrame = CFrame.new(math.cos(a) * 42, 2.2, math.sin(a) * 42),
+			Size = Vector3.new(1.1, 1.1, 1.1),
+			CFrame = CFrame.new(math.cos(a) * 43, 2.4, math.sin(a) * 43),
 			Color = (i % 2 == 0) and GLOW or GOLD,
 			Material = Enum.Material.Neon,
 			Name = "RimGlow",
@@ -3304,9 +3538,9 @@ function WorldBuilder.build()
 	end
 
 	-- interaction pillars
-	local _, hatchPrompt = glowPillar(CFrame.new(0, 2, -6), GLOW, "Hatch a Dream Egg", world)
-	local _, feedPrompt = glowPillar(CFrame.new(-16, 2, 0), Color3.fromRGB(120, 220, 150), "Feed your Lumi", world)
-	local _, ascendPrompt = glowPillar(CFrame.new(16, 2, 0), GOLD, "Ascend (Star Lumi)", world)
+	local _, hatchPrompt = glowPillar(CFrame.new(0, 2, -6), GLOW, "🥚 Hatch a Dream Egg", world)
+	local _, feedPrompt = glowPillar(CFrame.new(-16, 2, 0), Color3.fromRGB(120, 220, 150), "🍬 Feed your Lumi", world)
+	local _, ascendPrompt = glowPillar(CFrame.new(16, 2, 0), GOLD, "⭐ Ascend a Star Lumi", world)
 
 	-- leaderboard pillar with a SurfaceGui the server keeps fresh
 	local board = part({
@@ -3394,15 +3628,15 @@ return WorldBuilder
       </Item>
     </Item>
   </Item>
-  <Item class="StarterPlayer" referent="36">
+  <Item class="StarterPlayer" referent="37">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="37">
+    <Item class="StarterPlayerScripts" referent="38">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="LocalScript" referent="38">
+      <Item class="LocalScript" referent="39">
         <Properties>
           <string name="Name">Client</string>
           <string name="Source"><![CDATA[--!strict
@@ -3477,7 +3711,7 @@ end)
 print("[RaiseAStar] Client ready 🌟")
 ]]></string>
         </Properties>
-        <Item class="ModuleScript" referent="39">
+        <Item class="ModuleScript" referent="40">
           <Properties>
             <string name="Name">ClientState</string>
             <string name="Source"><![CDATA[--!strict
@@ -3561,7 +3795,7 @@ return ClientState
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="40">
+        <Item class="ModuleScript" referent="41">
           <Properties>
             <string name="Name">IslandVisual</string>
             <string name="Source"><![CDATA[--!strict
@@ -3627,7 +3861,7 @@ return IslandVisual
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="41">
+        <Item class="ModuleScript" referent="42">
           <Properties>
             <string name="Name">Panels</string>
             <string name="Source"><![CDATA[--!strict
@@ -4046,7 +4280,7 @@ return Panels
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="42">
+        <Item class="ModuleScript" referent="43">
           <Properties>
             <string name="Name">PhotoMode</string>
             <string name="Source"><![CDATA[--!strict
@@ -4150,7 +4384,7 @@ return PhotoMode
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="43">
+        <Item class="ModuleScript" referent="44">
           <Properties>
             <string name="Name">SoundManager</string>
             <string name="Source"><![CDATA[--!strict
@@ -4205,7 +4439,7 @@ return SoundManager
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="44">
+        <Item class="ModuleScript" referent="45">
           <Properties>
             <string name="Name">Starbloom</string>
             <string name="Source"><![CDATA[--!strict
@@ -4371,7 +4605,7 @@ return Starbloom
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="45">
+        <Item class="ModuleScript" referent="46">
           <Properties>
             <string name="Name">UI</string>
             <string name="Source"><![CDATA[--!strict
@@ -4718,7 +4952,7 @@ return UI
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="46">
+        <Item class="ModuleScript" referent="47">
           <Properties>
             <string name="Name">UILib</string>
             <string name="Source"><![CDATA[--!strict

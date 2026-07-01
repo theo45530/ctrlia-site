@@ -48,23 +48,44 @@ local function glowPillar(cframe: CFrame, color: Color3, label: string, parent: 
 	}, parent)
 	local orb = part({
 		Shape = Enum.PartType.Ball,
-		Size = Vector3.new(3, 3, 3),
-		CFrame = cframe * CFrame.new(0, 4, 0),
+		Size = Vector3.new(2, 2, 2),
+		CFrame = cframe * CFrame.new(0, 3.5, 0),
 		Color = color,
 		Material = Enum.Material.Neon,
 		Name = "Orb",
 	}, parent)
 	local light = Instance.new("PointLight")
 	light.Color = color
-	light.Brightness = 4
-	light.Range = 18
+	light.Brightness = 1.5
+	light.Range = 12
 	light.Parent = orb
+
+	-- big readable label so you know what each station does
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.fromOffset(240, 52)
+	bb.StudsOffset = Vector3.new(0, 3, 0)
+	bb.AlwaysOnTop = true
+	bb.Adornee = orb
+	bb.Parent = orb
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromScale(1, 1)
+	lbl.BackgroundColor3 = Color3.fromRGB(20, 18, 38)
+	lbl.BackgroundTransparency = 0.25
+	lbl.Text = label
+	lbl.Font = Enum.Font.FredokaOne
+	lbl.TextScaled = true
+	lbl.TextColor3 = Color3.new(1, 1, 1)
+	lbl.TextStrokeTransparency = 0.4
+	lbl.Parent = bb
+	local uic = Instance.new("UICorner")
+	uic.CornerRadius = UDim.new(0, 10)
+	uic.Parent = lbl
 
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = label
 	prompt.ObjectText = "🌟"
 	prompt.HoldDuration = 0.3
-	prompt.MaxActivationDistance = 12
+	prompt.MaxActivationDistance = 14
 	prompt.RequiresLineOfSight = false
 	prompt.Parent = orb
 
@@ -101,13 +122,13 @@ function WorldBuilder.build()
 		Name = "Island",
 	}, world)
 
-	-- a soft glow ring around the rim
+	-- a soft glow ring around the rim (small, decorative — not blinding)
 	for i = 0, 11 do
 		local a = math.rad(i * 30)
 		part({
 			Shape = Enum.PartType.Ball,
-			Size = Vector3.new(2.5, 2.5, 2.5),
-			CFrame = CFrame.new(math.cos(a) * 42, 2.2, math.sin(a) * 42),
+			Size = Vector3.new(1.1, 1.1, 1.1),
+			CFrame = CFrame.new(math.cos(a) * 43, 2.4, math.sin(a) * 43),
 			Color = (i % 2 == 0) and GLOW or GOLD,
 			Material = Enum.Material.Neon,
 			Name = "RimGlow",
@@ -177,9 +198,9 @@ function WorldBuilder.build()
 	end
 
 	-- interaction pillars
-	local _, hatchPrompt = glowPillar(CFrame.new(0, 2, -6), GLOW, "Hatch a Dream Egg", world)
-	local _, feedPrompt = glowPillar(CFrame.new(-16, 2, 0), Color3.fromRGB(120, 220, 150), "Feed your Lumi", world)
-	local _, ascendPrompt = glowPillar(CFrame.new(16, 2, 0), GOLD, "Ascend (Star Lumi)", world)
+	local _, hatchPrompt = glowPillar(CFrame.new(0, 2, -6), GLOW, "🥚 Hatch a Dream Egg", world)
+	local _, feedPrompt = glowPillar(CFrame.new(-16, 2, 0), Color3.fromRGB(120, 220, 150), "🍬 Feed your Lumi", world)
+	local _, ascendPrompt = glowPillar(CFrame.new(16, 2, 0), GOLD, "⭐ Ascend a Star Lumi", world)
 
 	-- leaderboard pillar with a SurfaceGui the server keeps fresh
 	local board = part({

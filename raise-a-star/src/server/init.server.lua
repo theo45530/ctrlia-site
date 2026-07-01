@@ -26,6 +26,7 @@ local LeaderboardService = require(script.LeaderboardService)
 local TradeService = require(script.TradeService)
 local EventService = require(script.EventService)
 local BiomeService = require(script.BiomeService)
+local PetService = require(script.PetService)
 local Multipliers = require(script.Multipliers)
 local WorldBuilder = require(script.WorldBuilder)
 
@@ -46,6 +47,7 @@ LeaderboardService.start()
 TradeService.start()
 EventService.start()
 BiomeService.start()
+PetService.start()
 
 -- 3) inject cross-service resolvers/hooks (kept out of requires to avoid cycles)
 StardustService.setMultiplierResolver(Multipliers.stardust)
@@ -109,6 +111,17 @@ local function onPlayerAdded(player: Player)
 		active = EventService.isStorm(),
 		season = EventService.currentSeasonTag(),
 	})
+
+	-- spawn the visible Lumi companion + a short welcome tutorial
+	PetService.refresh(player)
+	task.spawn(function()
+		task.wait(2)
+		Remotes.event("Toast"):FireClient(player, { text = "🌟 Welcome to Lumica! This glowing buddy beside you is your Lumi." })
+		task.wait(4)
+		Remotes.event("Toast"):FireClient(player, { text = "🍬 Press Feed (or the Feed pillar) to grow it — watch the Starbloom!" })
+		task.wait(4)
+		Remotes.event("Toast"):FireClient(player, { text = "📍 Stand on a biome pad before it evolves to choose its path." })
+	end)
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
