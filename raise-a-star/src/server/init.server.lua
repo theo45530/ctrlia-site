@@ -33,16 +33,50 @@ local WorldBuilder = require(script.WorldBuilder)
 -- 1) network surface must exist before clients ask for it
 Remotes.init()
 
--- 1b) BUILD THE WORLD FIRST so there is always a floor under spawning players,
--- even if a later service errors. Then a per-spawn safety net drops the character
--- onto the island so nobody can fall into the void from a timing race.
-local ISLAND_SPAWN = CFrame.new(0, 6, 20)
-pcall(WorldBuilder.build)
+-- 1b) GUARANTEED FLOOR + SPAWN. Created directly here (NOT inside WorldBuilder,
+-- which could error) so a solid, collidable floor and a SpawnLocation always
+-- exist before any player spawns. This makes falling into the void impossible.
+local Workspace = game:GetService("Workspace")
+local ISLAND_SPAWN = CFrame.new(0, 8, 20)
 
+do
+	Workspace.FallenPartsDestroyHeight = -500
+
+	local safety = Instance.new("Part")
+	safety.Name = "SafetyFloor"
+	safety.Anchored = true
+	safety.CanCollide = true
+	safety.Size = Vector3.new(220, 4, 220)
+	safety.Position = Vector3.new(0, -0.1, 0) -- top surface at y = 1.9 (just under the island)
+	safety.Color = Color3.fromRGB(34, 30, 60)
+	safety.Material = Enum.Material.SmoothPlastic
+	safety.TopSurface = Enum.SurfaceType.Smooth
+	safety.Parent = Workspace
+
+	-- an explicit spawn point on the floor
+	local spawnPad = Instance.new("SpawnLocation")
+	spawnPad.Name = "SafeSpawn"
+	spawnPad.Anchored = true
+	spawnPad.CanCollide = true
+	spawnPad.Size = Vector3.new(10, 1, 10)
+	spawnPad.CFrame = CFrame.new(0, 2.5, 20)
+	spawnPad.Color = Color3.fromRGB(150, 120, 255)
+	spawnPad.Material = Enum.Material.Neon
+	spawnPad.Neutral = true
+	spawnPad.Parent = Workspace
+end
+
+-- decorative world on top (guarded — if it errors, the floor above still stands)
+local okWorld, worldErr = pcall(WorldBuilder.build)
+if not okWorld then
+	warn("[RaiseAStar] WorldBuilder.build failed: " .. tostring(worldErr))
+end
+
+-- per-spawn safety net: drop the character onto the floor no matter what
 local function placeOnIsland(character: Model)
 	local root = character:WaitForChild("HumanoidRootPart", 5) :: BasePart?
 	if root then
-		task.wait(0.1) -- let default spawn finish, then override
+		task.wait(0.2) -- let default spawn finish, then override
 		root.CFrame = ISLAND_SPAWN
 	end
 end
