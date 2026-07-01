@@ -42,7 +42,7 @@ local function buildInventory(screen: ScreenGui): (Frame, () -> ())
 			local row = UILib.row(body, 64)
 			local name = UILib.label(("%s  %s"):format(
 				(l.rarity ~= "Common") and ("[" .. l.rarity .. "]") or "",
-				LumiConfig.displayName(l.species, l.stage)), row)
+				LumiConfig.displayName(l.species, l.stage, l.path)), row)
 			name.Size = UDim2.new(1, -0, 0, 18)
 			name.TextColor3 = rarityColor(l.rarity)
 			name.Font = Enum.Font.FredokaOne
@@ -319,7 +319,7 @@ local function buildTrade(screen: ScreenGui): (Frame, () -> ())
 				local row = UILib.row(body, 32)
 				local on = selected[uid]
 				row.BackgroundColor3 = on and T.ACCENT or T.ROW
-				local lbl = UILib.label(("%s %s"):format(l.rarity, LumiConfig.displayName(l.species, l.stage)), row)
+				local lbl = UILib.label(("%s %s"):format(l.rarity, LumiConfig.displayName(l.species, l.stage, l.path)), row)
 				lbl.Size = UDim2.new(1, 0, 1, 0)
 				local btn = Instance.new("TextButton")
 				btn.Size = UDim2.fromScale(1,1); btn.BackgroundTransparency = 1; btn.Text = ""

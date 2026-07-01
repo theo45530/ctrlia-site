@@ -85,6 +85,7 @@ local function makeLumi(rarity: string): any
 		stage = 1,
 		growth = 0,
 		born = os.time(),
+		path = nil,
 	}
 end
 

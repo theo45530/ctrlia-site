@@ -17,6 +17,7 @@ local IslandService = require(Server.IslandService)
 local LumiMath = require(Server.LumiMath)
 local QuestService = require(Server.QuestService)
 local RateLimiter = require(Server.RateLimiter)
+local BiomeService = require(Server.BiomeService)
 
 local EvolutionService = {}
 
@@ -39,15 +40,24 @@ local function tryEvolve(player: Player, lumi: any): number
 		lumi.stage += 1
 		evolutions += 1
 
+		-- at the branch point (stage 3), lock in the divergent path from the
+		-- biome the player is currently standing in (fallback: species default).
+		if lumi.stage == 3 and not lumi.path then
+			local biome = BiomeService.getBiome(player)
+			lumi.path = LumiConfig.branchForBiome(lumi.species, biome)
+				or LumiConfig.get(lumi.species).defaultBranch
+		end
+
 		local rarity = RarityConfig.get(lumi.rarity)
 		-- fire the Starbloom reveal — the iconic clippable moment
 		Remotes.event("StarbloomReveal"):FireClient(player, {
 			uid = lumi.uid,
 			species = lumi.species,
-			displayName = LumiConfig.displayName(lumi.species, lumi.stage),
+			displayName = LumiConfig.displayName(lumi.species, lumi.stage, lumi.path),
 			rarity = lumi.rarity,
 			mutation = lumi.mutation,
 			stage = lumi.stage,
+			path = lumi.path,
 			tier = rarity.starbloomTier,
 			colorR = rarity.color.R, colorG = rarity.color.G, colorB = rarity.color.B,
 		})

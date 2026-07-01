@@ -8,20 +8,23 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local GameConfig = require(Shared.Config.GameConfig)
 local RarityConfig = require(Shared.Config.RarityConfig)
 local MutationConfig = require(Shared.Config.MutationConfig)
+local LumiConfig = require(Shared.Config.LumiConfig)
 
 local LumiMath = {}
 
-type LumiLike = { rarity: string, mutation: string, stage: number }
+type LumiLike = { rarity: string, mutation: string, stage: number, species: string?, path: string? }
 
 -- Stardust/sec a single Lumi contributes (before account-wide multipliers).
 function LumiMath.tideContribution(lumi: LumiLike): number
 	local rarity = RarityConfig.get(lumi.rarity)
 	local mutation = MutationConfig.get(lumi.mutation)
 	local stageMult = GameConfig.StageTideMultiplier[math.clamp(lumi.stage, 1, 4)]
+	local branchBonus = lumi.species and LumiConfig.tideBonus(lumi.species, lumi.stage, lumi.path) or 1.0
 	return GameConfig.LightTide.BasePerSecond
 		* rarity.tideMultiplier
 		* mutation.tideMultiplier
 		* stageMult
+		* branchBonus
 end
 
 -- Radiance score a single Lumi adds to the island.

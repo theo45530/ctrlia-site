@@ -22,6 +22,7 @@ ClientState.data = {
 	trade = false,
 	stormActive = false,
 	seasonTag = "",
+	biome = "DawnMeadow",
 }
 
 local listeners: { (any) -> () } = {}

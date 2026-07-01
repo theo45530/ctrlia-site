@@ -9,6 +9,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Remotes = require(Shared.Remotes)
 local LumiConfig = require(Shared.Config.LumiConfig)
+local BiomeConfig = require(Shared.Config.BiomeConfig)
 local Util = require(Shared.Util)
 
 local Client = script.Parent
@@ -182,7 +183,7 @@ function UI.build()
 	-- top-left currency cluster
 	local top = Instance.new("Frame")
 	top.Position = UDim2.fromOffset(12, 12)
-	top.Size = UDim2.fromOffset(230, 78)
+	top.Size = UDim2.fromOffset(230, 112)
 	top.BackgroundColor3 = DARK
 	top.BackgroundTransparency = 0.1
 	top.Parent = screen
@@ -205,6 +206,16 @@ function UI.build()
 	local tideBtn = button("🌊 Collect Tide: 0", ACCENT, top)
 	tideBtn.Size = UDim2.new(1, 0, 0, 32)
 	tideBtn.TextSize = 14
+
+	local biomeLabel = Instance.new("TextLabel")
+	biomeLabel.Size = UDim2.new(1, 0, 0, 20)
+	biomeLabel.BackgroundTransparency = 1
+	biomeLabel.Font = Enum.Font.GothamMedium
+	biomeLabel.TextSize = 13
+	biomeLabel.TextColor3 = Color3.fromRGB(200, 195, 230)
+	biomeLabel.TextXAlignment = Enum.TextXAlignment.Left
+	biomeLabel.Text = "📍 Dawn Meadow"
+	biomeLabel.Parent = top
 
 	-- Dream Storm banner (top-center, shown only during a storm)
 	local stormBanner = Instance.new("TextLabel")
@@ -285,13 +296,15 @@ function UI.build()
 		local uid = data.equipped
 		if uid and data.lumis and data.lumis[uid] then
 			local l = data.lumis[uid]
-			feedBtn.Text = "🍬 Feed\n" .. LumiConfig.displayName(l.species, l.stage)
+			feedBtn.Text = "🍬 Feed\n" .. LumiConfig.displayName(l.species, l.stage, l.path)
 		else
 			feedBtn.Text = "🍬 Feed"
 		end
 		local eggs = data.pendingEggs or 0
 		hatchBtn.Text = (eggs > 0) and ("🥚 Hatch\n✨ x" .. eggs .. " premium") or "🥚 Hatch"
 		stormBanner.Visible = data.stormActive == true
+		local biome = BiomeConfig.get(data.biome or "DawnMeadow")
+		biomeLabel.Text = "📍 " .. biome.name
 	end)
 end
 

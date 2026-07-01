@@ -9,12 +9,17 @@
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local BiomeConfig = require(Shared.Config.BiomeConfig)
+
 local Server = script.Parent
 local PlayerData = require(Server.PlayerDataService)
 local HatchService = require(Server.HatchService)
 local EvolutionService = require(Server.EvolutionService)
 local AscendService = require(Server.AscendService)
 local LeaderboardService = require(Server.LeaderboardService)
+local BiomeService = require(Server.BiomeService)
 
 local WorldBuilder = {}
 
@@ -118,6 +123,58 @@ function WorldBuilder.build()
 	spawn.Anchored = true
 	spawn.Neutral = true
 	spawn.Parent = world
+
+	-- biome zones — walk onto one, then evolve, to steer the divergent path
+	local biomeFolder = Instance.new("Folder")
+	biomeFolder.Name = "Biomes"
+	biomeFolder.Parent = world
+	local biomeCount = #BiomeConfig.Order
+	for i, biomeId in ipairs(BiomeConfig.Order) do
+		local biome = BiomeConfig.get(biomeId)
+		local angle = math.rad((i - 1) * (360 / biomeCount))
+		local px, pz = math.cos(angle) * 30, math.sin(angle) * 30
+		-- tinted floor pad
+		local pad = part({
+			Size = Vector3.new(14, 1, 14),
+			CFrame = CFrame.new(px, 2.5, pz),
+			Color = biome.ground,
+			Material = Enum.Material.SmoothPlastic,
+			Name = "Pad_" .. biomeId,
+		}, biomeFolder)
+		part({
+			Shape = Enum.PartType.Ball,
+			Size = Vector3.new(2, 2, 2),
+			CFrame = CFrame.new(px, 5, pz),
+			Color = biome.accent,
+			Material = Enum.Material.Neon,
+			Name = "Accent",
+		}, biomeFolder)
+		-- name label
+		local bb = Instance.new("BillboardGui")
+		bb.Size = UDim2.fromOffset(180, 40)
+		bb.StudsOffset = Vector3.new(0, 4, 0)
+		bb.AlwaysOnTop = true
+		bb.Adornee = pad
+		bb.Parent = pad
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = biome.tag
+		lbl.Font = Enum.Font.FredokaOne
+		lbl.TextSize = 20
+		lbl.TextColor3 = biome.accent
+		lbl.TextStrokeTransparency = 0.4
+		lbl.Parent = bb
+		-- invisible trigger zone
+		local zone = part({
+			Size = Vector3.new(14, 8, 14),
+			CFrame = CFrame.new(px, 6, pz),
+			Transparency = 1,
+			CanCollide = false,
+			Name = "Zone_" .. biomeId,
+		}, biomeFolder)
+		BiomeService.registerZone(zone, biomeId)
+	end
 
 	-- interaction pillars
 	local _, hatchPrompt = glowPillar(CFrame.new(0, 2, -6), GLOW, "Hatch a Dream Egg", world)

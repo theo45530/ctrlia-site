@@ -8,6 +8,8 @@ Jeu complet et jouable implémentant le GDD : **hatch → Light Tide (idle/offli
 
 **Boucle core** — Hatch (RNG rareté pondérée + mutations + **pity** sur le 10-pack), Light Tide idle/offline (cap 8h), Feed→Grow, **Starbloom** (cinématique d'évolution scalée par rareté), île qui change de tier visuellement.
 
+**Biomes & évolutions divergentes** — 8 espèces de Lumi, 6 biomes (pads dans le monde). À l'évolution stage 3, le **chemin se verrouille selon le biome où tu te tiens** (sinon défaut de l'espèce) → chaque branche a son nom + un bonus de tide. Hook theorycraft. Voir [`docs/BALANCE.md`](docs/BALANCE.md) pour la courbe économique complète.
+
 **Progression / LiveOps**
 - 🎁 **Dawn Gift** — daily login, cycle 7 jours, streak qui *adoucit* au lieu de nuke.
 - 📋 **Daily Dreams** — 3 quêtes/jour avec progression visible + tokens → cosmétique hebdo.
@@ -41,7 +43,8 @@ raise-a-star/
     │   │   ├── LumiConfig.lua     # espèces de Lumi + lignes d'évolution
     │   │   ├── ShopConfig.lua     # game passes & dev products (⚠️ mettre les vrais IDs)
     │   │   ├── ProgressionConfig.lua # Dawn Gift, quêtes, Ascend, release, codes
-    │   │   └── EventConfig.lua    # saisons + cadence des Dream Storms
+    │   │   ├── EventConfig.lua    # saisons + cadence des Dream Storms
+    │   │   └── BiomeConfig.lua    # biomes + affinités d'évolution divergente
     │   ├── Remotes.lua            # surface réseau (RemoteEvents/Functions)
     │   └── Util.lua               # helpers purs (weighted pick, abbrev, dayNumber)
     │
@@ -62,6 +65,7 @@ raise-a-star/
     │   ├── LeaderboardService.lua # OrderedDataStore (Radiance)
     │   ├── TradeService.lua       # échange 2 joueurs, anti-dupe
     │   ├── EventService.lua       # Dream Storms + saisons
+    │   ├── BiomeService.lua       # suit le biome courant du joueur (paths divergents)
     │   ├── Boosts.lua             # multiplicateurs temporaires (luck/tide)
     │   ├── Multipliers.lua        # agrège passes × prestige × boosts × events
     │   ├── Rewards.lua            # applique un reward table (gift/quests/codes)

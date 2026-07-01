@@ -8,9 +8,10 @@ local GameConfig = {}
 -- LIGHT TIDE (idle / offline Stardust generation)
 -- ───────────────────────────────────────────────
 GameConfig.LightTide = {
-	BasePerSecond = 1.0,        -- base Stardust/sec with one Spark-stage common Lumi
+	BasePerSecond = 0.75,       -- base Stardust/sec with one Spark-stage common Lumi
 	OfflineCapSeconds = 8 * 60 * 60, -- offline accrual capped at 8h (GDD)
-	OfflineEfficiency = 1.0,    -- 1.0 = offline tide as strong as online
+	OfflineEfficiency = 0.75,   -- offline tide at 75% of online — keeps the idle hook
+	                            -- strong while still rewarding active play (knob).
 	TickSeconds = 1.0,          -- server accrual tick
 }
 
@@ -23,10 +24,12 @@ GameConfig.Stages = { "Spark", "Glow", "Radiant", "Star" }
 
 -- Growth required to advance FROM a given stage TO the next.
 -- Index 1 = Spark→Glow, 2 = Glow→Radiant, 3 = Radiant→Star. Star is max.
-GameConfig.GrowthToNext = { 100, 300, 800 }
+-- With Feed = +20 growth / 25 Stardust: 6 / 18 / 45 feeds  =  150 / 450 / 1125 ✨.
+GameConfig.GrowthToNext = { 120, 360, 900 }
 
 -- Stardust multiplier a Lumi contributes to Light Tide per stage.
-GameConfig.StageTideMultiplier = { 1.0, 1.6, 2.6, 4.5 }
+-- Steeper than linear so evolving is always the biggest lever on income.
+GameConfig.StageTideMultiplier = { 1.0, 1.8, 3.2, 6.0 }
 
 -- ───────────────────────────────────────────────
 -- FEEDING

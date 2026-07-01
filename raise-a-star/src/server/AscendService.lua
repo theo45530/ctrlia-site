@@ -50,7 +50,7 @@ function AscendService.ascend(player: Player, uid: string): any
 		rarity = lumi.rarity,
 		mutation = lumi.mutation,
 		radiance = radiance,
-		name = LumiConfig.displayName(lumi.species, lumi.stage),
+		name = LumiConfig.displayName(lumi.species, lumi.stage, lumi.path),
 		at = os.time(),
 	})
 	profile.ascend.count += 1
@@ -64,7 +64,7 @@ function AscendService.ascend(player: Player, uid: string): any
 
 	-- reveal cinematic + resync
 	Remotes.event("AscendReveal"):FireClient(player, {
-		name = LumiConfig.displayName(lumi.species, lumi.stage),
+		name = LumiConfig.displayName(lumi.species, lumi.stage, lumi.path),
 		rarity = lumi.rarity,
 		colorR = rarity.color.R, colorG = rarity.color.G, colorB = rarity.color.B,
 		multiplier = profile.ascend.multiplier,

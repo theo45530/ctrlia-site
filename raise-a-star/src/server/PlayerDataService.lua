@@ -27,6 +27,7 @@ type LumiData = {
 	stage: number,   -- 1..4
 	growth: number,  -- progress toward next stage
 	born: number,    -- os.time at hatch
+	path: string?,   -- divergent branch, chosen at stage 3 (nil while stage <= 2)
 }
 
 export type Profile = {
@@ -124,6 +125,7 @@ local function ensureStarter(profile: Profile)
 		stage = 1,
 		growth = 0,
 		born = os.time(),
+		path = nil,
 	}
 	profile.equipped = uid
 end
