@@ -38,7 +38,14 @@ export type Profile = {
 	lastSeen: number,     -- os.time of last save / leave (for offline tide)
 	stats: { hatches: number, evolutions: number },
 	processedReceipts: { [string]: boolean }, -- ProcessReceipt idempotency
-	streak: { days: number, lastClaim: number },
+
+	-- progression / LiveOps
+	dawnGift: { streak: number, lastClaimDay: number, index: number },
+	quests: { day: number, list: { any }, tokens: number },
+	dailyMetrics: { [string]: number }, -- resets each day: hatches/feeds/collects/…
+	ascend: { count: number, multiplier: number, stars: { any } },
+	codex: { [string]: boolean },       -- discovered "species:rarity" combos
+	redeemedCodes: { [string]: boolean },
 }
 
 local store = DataStoreService:GetDataStore(GameConfig.Save.DataStoreName)
@@ -65,7 +72,15 @@ local function defaultProfile(): Profile
 		lastSeen = os.time(),
 		stats = { hatches = 0, evolutions = 0 },
 		processedReceipts = {},
-		streak = { days = 0, lastClaim = 0 },
+
+		dawnGift = { streak = 0, lastClaimDay = 0, index = 0 },
+		quests = { day = 0, list = {}, tokens = 0 },
+		dailyMetrics = {},
+		ascend = { count = 0, multiplier = 1.0, stars = {} },
+		codex = {},
+		redeemedCodes = {},
+		cosmetics = {},     -- owned cosmetic ids
+		pendingEggs = 0,    -- premium eggs waiting to be opened
 	}
 end
 
@@ -77,6 +92,19 @@ local function migrate(data: any): Profile
 	local p = defaultProfile()
 	for k, v in pairs(data) do
 		(p :: any)[k] = v
+	end
+	-- backfill any nested structure a partial/older save might be missing
+	local shape = defaultProfile()
+	for key, defaultVal in pairs(shape) do
+		if type(defaultVal) == "table" and type((p :: any)[key]) == "table" then
+			for subKey, subVal in pairs(defaultVal) do
+				if (p :: any)[key][subKey] == nil then
+					(p :: any)[key][subKey] = subVal
+				end
+			end
+		elseif (p :: any)[key] == nil then
+			(p :: any)[key] = defaultVal
+		end
 	end
 	p.version = CURRENT_VERSION
 	return p

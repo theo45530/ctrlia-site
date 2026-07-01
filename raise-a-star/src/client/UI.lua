@@ -13,6 +13,8 @@ local Util = require(Shared.Util)
 
 local Client = script.Parent
 local ClientState = require(Client.ClientState)
+local Panels = require(Client.Panels)
+local PhotoMode = require(Client.PhotoMode)
 
 local UI = {}
 
@@ -204,11 +206,26 @@ function UI.build()
 	tideBtn.Size = UDim2.new(1, 0, 0, 32)
 	tideBtn.TextSize = 14
 
+	-- Dream Storm banner (top-center, shown only during a storm)
+	local stormBanner = Instance.new("TextLabel")
+	stormBanner.AnchorPoint = Vector2.new(0.5, 0)
+	stormBanner.Position = UDim2.fromScale(0.5, 0.04)
+	stormBanner.Size = UDim2.fromOffset(360, 34)
+	stormBanner.BackgroundColor3 = Color3.fromRGB(90, 60, 160)
+	stormBanner.BackgroundTransparency = 0.05
+	stormBanner.Text = "🌠 DREAM STORM — luck & tide surged!"
+	stormBanner.Font = Enum.Font.FredokaOne
+	stormBanner.TextSize = 16
+	stormBanner.TextColor3 = Color3.new(1, 1, 1)
+	stormBanner.Visible = false
+	stormBanner.Parent = screen
+	corner(stormBanner, 10)
+
 	-- bottom action bar
 	local bar = Instance.new("Frame")
 	bar.AnchorPoint = Vector2.new(0.5, 1)
 	bar.Position = UDim2.new(0.5, 0, 1, -14)
-	bar.Size = UDim2.fromOffset(360, 56)
+	bar.Size = UDim2.fromOffset(476, 56)
 	bar.BackgroundColor3 = DARK
 	bar.BackgroundTransparency = 0.1
 	bar.Parent = screen
@@ -229,8 +246,14 @@ function UI.build()
 	local feedBtn = barButton("🍬 Feed", Color3.fromRGB(90, 170, 120))
 	local shopBtn = barButton("🛒 Shop", GOLD)
 	shopBtn.TextColor3 = DARK
+	local photoBtn = barButton("📸 Photo", Color3.fromRGB(80, 120, 200))
 
 	buildShop(screen)
+	Panels.build(screen)
+
+	photoBtn.Activated:Connect(function()
+		PhotoMode.toggle()
+	end)
 
 	-- ── wiring ──
 	tideBtn.Activated:Connect(function()
@@ -266,6 +289,9 @@ function UI.build()
 		else
 			feedBtn.Text = "🍬 Feed"
 		end
+		local eggs = data.pendingEggs or 0
+		hatchBtn.Text = (eggs > 0) and ("🥚 Hatch\n✨ x" .. eggs .. " premium") or "🥚 Hatch"
+		stormBanner.Visible = data.stormActive == true
 	end)
 end
 

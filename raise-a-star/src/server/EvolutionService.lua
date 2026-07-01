@@ -8,11 +8,15 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local GameConfig = require(Shared.Config.GameConfig)
 local RarityConfig = require(Shared.Config.RarityConfig)
 local LumiConfig = require(Shared.Config.LumiConfig)
+local ProgressionConfig = require(Shared.Config.ProgressionConfig)
 local Remotes = require(Shared.Remotes)
 
 local Server = script.Parent
 local PlayerData = require(Server.PlayerDataService)
 local IslandService = require(Server.IslandService)
+local LumiMath = require(Server.LumiMath)
+local QuestService = require(Server.QuestService)
+local RateLimiter = require(Server.RateLimiter)
 
 local EvolutionService = {}
 
@@ -82,15 +86,43 @@ function EvolutionService.feed(player: Player, uid: string): any
 	if evolved > 0 then
 		profile.stats.evolutions += evolved
 		IslandService.recompute(player)
+		QuestService.bump(player, "evolutions", evolved)
 	end
 
 	PlayerData.markDirty(player)
+	QuestService.bump(player, "feeds", 1)
 	Remotes.event("ProfileUpdated"):FireClient(player, {
 		stardust = profile.stardust,
 		lumis = profile.lumis,
 		stats = profile.stats,
 	})
 	return { ok = true, evolved = evolved }
+end
+
+-- Recycle a Lumi into Stardust. Can't release your last Lumi or the equipped one
+-- (unequip first) so the player is never left with nothing.
+function EvolutionService.release(player: Player, uid: string): any
+	local profile = PlayerData.get(player)
+	if not profile then return { ok = false } end
+	local lumi = profile.lumis[uid]
+	if not lumi then return { ok = false, reason = "no_lumi" } end
+	if uid == profile.equipped then return { ok = false, reason = "equipped" } end
+
+	local n = 0
+	for _ in pairs(profile.lumis) do n += 1 end
+	if n <= 1 then return { ok = false, reason = "last_lumi" } end
+
+	local refund = math.floor(ProgressionConfig.Release.BasePerRadiance * LumiMath.radiance(lumi))
+	profile.lumis[uid] = nil
+	profile.stardust += refund
+	PlayerData.markDirty(player)
+	Remotes.event("ProfileUpdated"):FireClient(player, {
+		stardust = profile.stardust,
+		lumis = profile.lumis,
+	})
+	Remotes.event("Toast"):FireClient(player, { text = ("♻️ Released for %d ✨"):format(refund) })
+	IslandService.recompute(player)
+	return { ok = true, refund = refund }
 end
 
 function EvolutionService.equip(player: Player, uid: string): any
@@ -113,6 +145,9 @@ function EvolutionService.start()
 	end
 	Remotes.func("EquipLumi").OnServerInvoke = function(player, uid)
 		return EvolutionService.equip(player, tostring(uid))
+	end
+	Remotes.func("ReleaseLumi").OnServerInvoke = function(player, uid)
+		return EvolutionService.release(player, tostring(uid))
 	end
 	game:GetService("Players").PlayerRemoving:Connect(function(player)
 		lastFeed[player.UserId] = nil

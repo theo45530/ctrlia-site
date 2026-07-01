@@ -15,19 +15,36 @@ Remotes.Events = {
 	-- server → client
 	"ProfileUpdated",   -- full/partial profile sync payload
 	"StarbloomReveal",  -- play the evolution cinematic { species, rarity, mutation, stage, tier }
+	"AscendReveal",     -- play the Ascend/enshrine cinematic
 	"IslandTier",       -- set island visual tier { tier }
 	"Toast",            -- lightweight client notification { text }
+	"DreamStorm",       -- server-wide event broadcast { active, endsAt }
+	"Codex",            -- collection/constellation sync { discovered, completion }
 	-- client → server
 	"CollectTide",      -- collect accumulated Light Tide
 }
 
 Remotes.Functions = {
-	"Hatch",       -- (count?) -> { lumis = {...}, profile = {...} }
-	"FeedLumi",    -- (uid) -> { ok, profile }
-	"EquipLumi",   -- (uid) -> { ok, profile }
-	"GetProfile",  -- () -> profile
+	"Hatch",        -- (count?) -> { lumis = {...} }
+	"FeedLumi",     -- (uid) -> { ok }
+	"EquipLumi",    -- (uid) -> { ok }
+	"ReleaseLumi",  -- (uid) -> { ok, stardust } (recycle a Lumi for Stardust)
+	"AscendLumi",   -- (uid) -> enshrine a maxed Lumi for a permanent multiplier
+	"GetProfile",   -- () -> profile snapshot
 	"PromptPurchase", -- (kind, key) -> server triggers MarketplaceService prompt
-	"GetShopInfo", -- () -> live prices via GetProductInfo
+	"GetShopInfo",  -- () -> live prices via GetProductInfo
+	"ClaimDawnGift", -- () -> { ok, reward, streak }
+	"GetDawnGift",  -- () -> { canClaim, streak, nextIndex }
+	"GetQuests",    -- () -> { day, quests }
+	"ClaimQuest",   -- (index) -> { ok, reward }
+	"RedeemCode",   -- (code) -> { ok, reward, reason }
+	"GetLeaderboard", -- (boardKey) -> sorted entries
+	-- trading
+	"TradeRequest", -- (targetUserId) -> { ok }
+	"TradeRespond", -- (accept) -> { ok }
+	"TradeOffer",   -- (uidList) -> { ok } set your offered Lumi
+	"TradeConfirm", -- (confirmed) -> { ok }
+	"TradeCancel",  -- () -> { ok }
 }
 
 local function folder(): Folder

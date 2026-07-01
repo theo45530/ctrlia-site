@@ -15,10 +15,15 @@ local Util = require(Shared.Util)
 local Server = script.Parent
 local PlayerData = require(Server.PlayerDataService)
 local IslandService = require(Server.IslandService)
+local QuestService = require(Server.QuestService)
+local CollectionService = require(Server.CollectionService)
+local RateLimiter = require(Server.RateLimiter)
 
 local HatchService = {}
 
 local rng = Random.new()
+
+local PREMIUM_LUCK_BONUS = 2.0 -- pending premium eggs hatch with extra luck
 
 -- Monetization injects luck resolver (Lucky Hatch pass) to avoid a require cycle.
 local luckMultFn: ((Player) -> number)? = nil
@@ -86,6 +91,9 @@ end
 -- Hatch `count` eggs. Returns { lumis = {...}, ok = bool, reason = string? }.
 function HatchService.hatch(player: Player, count: number): any
 	count = math.clamp(math.floor(count or 1), 1, 10)
+	if not RateLimiter.check(player, "hatch", count + 3, 5) then
+		return { ok = false, reason = "slow_down" }
+	end
 	local profile = PlayerData.get(player)
 	if not profile then
 		return { ok = false, reason = "no_profile" }
@@ -97,30 +105,52 @@ function HatchService.hatch(player: Player, count: number): any
 	end
 
 	local luck = luckMultFn and luckMultFn(player) or 1.0
+	-- consume pending premium eggs (from rewards/codes/DevProduct) for extra luck
+	local premiumUsed = 0
+	if profile.pendingEggs and profile.pendingEggs > 0 then
+		premiumUsed = math.min(profile.pendingEggs, count)
+	end
 	profile.stardust -= totalCost
 
 	local results = {}
 	local gotRarePlus = false
+	local rareHatches = 0
 	for i = 1, count do
+		local eggLuck = luck
+		if i <= premiumUsed then
+			eggLuck *= PREMIUM_LUCK_BONUS
+		end
 		-- pity: on the final egg of a full PityHatchCount pack with nothing rare yet, force rare+
 		local forcePity = (count >= GameConfig.Hatch.PityHatchCount) and (i == count) and (not gotRarePlus)
-		local rarity = rollRarity(luck, forcePity)
+		local rarity = rollRarity(eggLuck, forcePity)
 		if RarityConfig.get(rarity).isRarePlus then
 			gotRarePlus = true
+			rareHatches += 1
 		end
 		local lumi = makeLumi(rarity)
 		profile.lumis[lumi.uid] = lumi
 		table.insert(results, lumi)
+		CollectionService.discover(player, lumi)
 	end
 
+	if premiumUsed > 0 then
+		profile.pendingEggs -= premiumUsed
+	end
 	profile.stats.hatches += count
 	PlayerData.markDirty(player)
+
+	-- quests
+	QuestService.bump(player, "hatches", count)
+	if rareHatches > 0 then
+		QuestService.bump(player, "rareHatches", rareHatches)
+	end
 
 	-- sync currency + island, then return the new Lumi for the reveal
 	Remotes.event("ProfileUpdated"):FireClient(player, {
 		stardust = profile.stardust,
 		lumis = profile.lumis,
 		stats = profile.stats,
+		pendingEggs = profile.pendingEggs,
 	})
 	IslandService.recompute(player)
 

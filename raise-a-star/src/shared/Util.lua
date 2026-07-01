@@ -37,6 +37,12 @@ function Util.abbreviate(n: number): string
 	return sign .. tostring(math.floor(abs + 0.5))
 end
 
+-- UTC day index — used by daily systems (Dawn Gift, Daily Dreams) so "a day"
+-- means a calendar day boundary, not a rolling 24h window.
+function Util.dayNumber(t: number?): number
+	return math.floor((t or os.time()) / 86400)
+end
+
 -- Shallow-ish deep copy for plain data tables (no cycles, no instances).
 function Util.deepCopy<T>(t: T): T
 	if typeof(t) ~= "table" then

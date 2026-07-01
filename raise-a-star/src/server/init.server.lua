@@ -1,6 +1,7 @@
 --!strict
--- Server bootstrap. This script (ServerScriptService.Server) owns the lifecycle:
--- creates remotes, starts every service, and handles each player's join sequence.
+-- Server bootstrap. Owns the lifecycle: creates remotes, starts every service,
+-- injects cross-service resolvers (to avoid require cycles), builds the world,
+-- and handles each player's join sequence.
 
 local Players = game:GetService("Players")
 
@@ -8,12 +9,24 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Remotes = require(Shared.Remotes)
 
+-- core
 local PlayerData = require(script.PlayerDataService)
 local StardustService = require(script.StardustService)
 local HatchService = require(script.HatchService)
 local EvolutionService = require(script.EvolutionService)
 local IslandService = require(script.IslandService)
 local MonetizationService = require(script.MonetizationService)
+-- progression / liveops
+local QuestService = require(script.QuestService)
+local DailyRewardService = require(script.DailyRewardService)
+local CollectionService = require(script.CollectionService)
+local AscendService = require(script.AscendService)
+local CodeService = require(script.CodeService)
+local LeaderboardService = require(script.LeaderboardService)
+local TradeService = require(script.TradeService)
+local EventService = require(script.EventService)
+local Multipliers = require(script.Multipliers)
+local WorldBuilder = require(script.WorldBuilder)
 
 -- 1) network surface must exist before clients ask for it
 Remotes.init()
@@ -24,11 +37,26 @@ StardustService.start()
 HatchService.start()
 EvolutionService.start()
 MonetizationService.start()
+QuestService.start()
+DailyRewardService.start()
+AscendService.start()
+CodeService.start()
+LeaderboardService.start()
+TradeService.start()
+EventService.start()
 
--- inject cross-service resolvers (kept out of requires to avoid cycles)
-HatchService.setLuckResolver(MonetizationService.luckMult)
+-- 3) inject cross-service resolvers/hooks (kept out of requires to avoid cycles)
+StardustService.setMultiplierResolver(Multipliers.stardust)
+StardustService.setAutoCollectResolver(Multipliers.autoCollect)
+StardustService.setCollectHook(function(player)
+	QuestService.bump(player, "collects", 1)
+end)
+HatchService.setLuckResolver(Multipliers.luck)
 
--- GetProfile lets the client pull a full snapshot on demand
+-- 4) build the world
+WorldBuilder.build()
+
+-- 5) full snapshot on demand
 Remotes.func("GetProfile").OnServerInvoke = function(player)
 	local profile = PlayerData.get(player)
 	if not profile then
@@ -40,18 +68,24 @@ Remotes.func("GetProfile").OnServerInvoke = function(player)
 		equipped = profile.equipped,
 		islandTier = profile.islandTier,
 		stats = profile.stats,
+		dawnGift = profile.dawnGift,
+		quests = profile.quests,
+		ascend = profile.ascend,
+		cosmetics = profile.cosmetics,
+		pendingEggs = profile.pendingEggs,
 		tidePool = StardustService.getPool(player),
 	}
 end
 
--- 3) per-player join sequence
+-- 6) per-player join sequence
 local function onPlayerAdded(player: Player)
 	PlayerData.load(player)
 	MonetizationService.onJoin(player)   -- resolve pass ownership first…
 	StardustService.applyOffline(player) -- …so offline tide uses the right multiplier
 	IslandService.push(player)
+	QuestService.ensureDaily(player)
+	CollectionService.sync(player)
 
-	-- send an initial snapshot
 	local profile = PlayerData.get(player)
 	if profile then
 		Remotes.event("ProfileUpdated"):FireClient(player, {
@@ -59,15 +93,25 @@ local function onPlayerAdded(player: Player)
 			lumis = profile.lumis,
 			equipped = profile.equipped,
 			stats = profile.stats,
+			dawnGift = profile.dawnGift,
+			quests = profile.quests,
+			ascend = profile.ascend,
+			cosmetics = profile.cosmetics,
+			pendingEggs = profile.pendingEggs,
 			tidePool = StardustService.getPool(player),
 		})
 	end
+
+	-- current Dream Storm state
+	Remotes.event("DreamStorm"):FireClient(player, {
+		active = EventService.isStorm(),
+		season = EventService.currentSeasonTag(),
+	})
 end
 
 Players.PlayerAdded:Connect(onPlayerAdded)
--- handle players who joined before the script ran (Studio fast start)
 for _, player in ipairs(Players:GetPlayers()) do
 	task.spawn(onPlayerAdded, player)
 end
 
-print("[RaiseAStar] Server ready 🌟")
+print("[RaiseAStar] Server ready 🌟  (" .. #Players:GetPlayers() .. " players)")

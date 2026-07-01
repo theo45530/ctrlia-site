@@ -1,6 +1,29 @@
-# RAISE A STAR 🌟 — MVP (Roblox / Luau)
+# RAISE A STAR 🌟 — Roblox / Luau (launch-ready build)
 
-Code de départ jouable pour la boucle core du GDD : **hatch → Light Tide (idle/offline) → feed/grow → Starbloom → île qui se transforme → boutique**. Tout est construit en code (UI comprise) : aucune construction manuelle de GUI dans Studio n'est requise pour tester.
+Jeu complet et jouable implémentant le GDD : **hatch → Light Tide (idle/offline) → feed/grow → Starbloom → île qui se transforme → boutique**, plus toute la couche LiveOps (daily, quêtes, prestige, collection, leaderboards, trading, events, codes) et un monde généré en code. Tout est construit en code (UI + monde compris) : **aucune construction manuelle dans Studio n'est requise pour jouer**.
+
+✅ Les 39 fichiers passent `luau-compile` (syntaxe validée) — voir « Vérification » plus bas.
+
+## Fonctionnalités
+
+**Boucle core** — Hatch (RNG rareté pondérée + mutations + **pity** sur le 10-pack), Light Tide idle/offline (cap 8h), Feed→Grow, **Starbloom** (cinématique d'évolution scalée par rareté), île qui change de tier visuellement.
+
+**Progression / LiveOps**
+- 🎁 **Dawn Gift** — daily login, cycle 7 jours, streak qui *adoucit* au lieu de nuke.
+- 📋 **Daily Dreams** — 3 quêtes/jour avec progression visible + tokens → cosmétique hebdo.
+- 🌌 **Ascend** — enshrine un Lumi Star en étoile permanente → multiplicateur account-wide (prestige sans perte).
+- 📖 **Constellation** — codex de collection (species × rareté) + récompenses de découverte.
+- 🏆 **Leaderboards** — classement Radiance global (OrderedDataStore) + panneau in-world.
+- 🤝 **Trading** — échange 2 joueurs, serveur-autoritaire, anti-dupe (revalidation à l'exécution).
+- 🌠 **Dream Storms** — events serveur périodiques (luck + tide surge, annoncés) + saisons.
+- 🎟️ **Codes** — système de redeem validé serveur.
+- ♻️ **Release** — recycle un Lumi en Stardust.
+
+**Monétisation** — game passes (VIP, ×2, Lucky Hatch, Auto-Collect), dev products (Stardust packs, Premium Egg), `ProcessReceipt` **idempotent**, prix **live** via `GetProductInfo`. Boosts temporaires (luck/tide).
+
+**Présentation** — Sound manager (motif signature + ambient), **Photo Mode** (HUD masqué + watermark pour le partage), monde dreamcore généré (île flottante, pedestals d'interaction, panneau leaderboard).
+
+**Anti-exploit** — serveur 100% autoritaire, `RateLimiter` (token-bucket) sur hatch/codes/trade, validation d'ownership sur tous les remotes.
 
 ---
 
@@ -16,9 +39,11 @@ raise-a-star/
     │   │   ├── RarityConfig.lua   # tiers, poids de hatch, couleurs de glow
     │   │   ├── MutationConfig.lua # mutations (Frost/Golden/Glitched/Galaxy) + odds
     │   │   ├── LumiConfig.lua     # espèces de Lumi + lignes d'évolution
-    │   │   └── ShopConfig.lua     # game passes & dev products (⚠️ mettre les vrais IDs)
+    │   │   ├── ShopConfig.lua     # game passes & dev products (⚠️ mettre les vrais IDs)
+    │   │   ├── ProgressionConfig.lua # Dawn Gift, quêtes, Ascend, release, codes
+    │   │   └── EventConfig.lua    # saisons + cadence des Dream Storms
     │   ├── Remotes.lua            # surface réseau (RemoteEvents/Functions)
-    │   └── Util.lua               # helpers purs (weighted pick, abbrev…)
+    │   └── Util.lua               # helpers purs (weighted pick, abbrev, dayNumber)
     │
     ├── server/                    → ServerScriptService.Server (Script + modules)
     │   ├── init.server.lua        # bootstrap : crée les remotes, démarre les services
@@ -28,14 +53,39 @@ raise-a-star/
     │   ├── HatchService.lua       # RNG rareté + mutation, pity sur le 10-pack
     │   ├── EvolutionService.lua   # feed → grow → déclenche le Starbloom
     │   ├── IslandService.lua      # calcule le tier visuel de l'île
-    │   └── MonetizationService.lua# ProcessReceipt idempotent + GetProductInfo + passes
+    │   ├── MonetizationService.lua# ProcessReceipt idempotent + GetProductInfo + passes
+    │   ├── QuestService.lua       # Daily Dreams + métriques du jour
+    │   ├── DailyRewardService.lua # Dawn Gift (streak qui adoucit)
+    │   ├── CollectionService.lua  # Constellation (codex + découvertes)
+    │   ├── AscendService.lua      # prestige / enshrine → multiplicateur permanent
+    │   ├── CodeService.lua        # redeem codes
+    │   ├── LeaderboardService.lua # OrderedDataStore (Radiance)
+    │   ├── TradeService.lua       # échange 2 joueurs, anti-dupe
+    │   ├── EventService.lua       # Dream Storms + saisons
+    │   ├── Boosts.lua             # multiplicateurs temporaires (luck/tide)
+    │   ├── Multipliers.lua        # agrège passes × prestige × boosts × events
+    │   ├── Rewards.lua            # applique un reward table (gift/quests/codes)
+    │   ├── RateLimiter.lua        # token-bucket anti-spam
+    │   └── WorldBuilder.lua       # génère l'île + pedestals + leaderboard
     │
     └── client/                    → StarterPlayer.StarterPlayerScripts.Client (LocalScript + modules)
         ├── init.client.lua        # bootstrap client + écoute des events
-        ├── ClientState.lua        # miroir local du profil + signal de changement
-        ├── UI.lua                 # HUD (Stardust, Collect, Hatch, Feed, Shop) construit en code
+        ├── ClientState.lua        # miroir du profil + signaux (currency vs structural)
+        ├── UILib.lua              # builders/thème UI réutilisables
+        ├── UI.lua                 # HUD (Stardust, Collect, Hatch, Feed, Shop, Photo)
+        ├── Panels.lua             # menus : inventaire, codex, quêtes, gift, ranks, trade, codes
         ├── Starbloom.lua          # LA cinématique de révélation (scalée par rareté)
-        └── IslandVisual.lua       # applique l'ambiance/lighting par tier
+        ├── IslandVisual.lua       # applique l'ambiance/lighting par tier
+        ├── SoundManager.lua       # motif signature + ambient
+        └── PhotoMode.lua          # mode photo + watermark de partage
+```
+
+## Vérification syntaxe
+
+Les 39 fichiers passent le compilateur Luau. Avec le CLI Luau installé :
+
+```bash
+for f in $(find src -name "*.lua"); do luau-compile --binary "$f" >/dev/null || echo "FAIL $f"; done
 ```
 
 ---

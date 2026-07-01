@@ -20,15 +20,19 @@ local StardustService = {}
 -- collected so a crash never grants un-collected currency).
 local pool: { [number]: number } = {}
 
--- Monetization injects the per-player multiplier resolver to avoid a require cycle.
+-- Injected to avoid require cycles (Quest/Rewards depend on StardustService).
 local stardustMultFn: ((Player) -> number)? = nil
 local autoCollectFn: ((Player) -> boolean)? = nil
+local collectHook: ((Player) -> ())? = nil
 
 function StardustService.setMultiplierResolver(fn: (Player) -> number)
 	stardustMultFn = fn
 end
 function StardustService.setAutoCollectResolver(fn: (Player) -> boolean)
 	autoCollectFn = fn
+end
+function StardustService.setCollectHook(fn: (Player) -> ())
+	collectHook = fn
 end
 
 local function multFor(player: Player): number
@@ -61,8 +65,9 @@ function StardustService.applyOffline(player: Player)
 	end
 end
 
--- Move pooled tide into spendable Stardust.
-function StardustService.collect(player: Player): number
+-- Move pooled tide into spendable Stardust. `manual` = player pressed Collect
+-- (counts toward the collect quest); auto-collect ticks pass false.
+function StardustService.collect(player: Player, manual: boolean?): number
 	local profile = PlayerData.get(player)
 	if not profile then
 		return 0
@@ -76,6 +81,9 @@ function StardustService.collect(player: Player): number
 	PlayerData.markDirty(player)
 	StardustService.syncPool(player)
 	StardustService.sync(player)
+	if manual and collectHook then
+		collectHook(player)
+	end
 	return amount
 end
 
@@ -92,7 +100,7 @@ end
 
 function StardustService.start()
 	Remotes.event("CollectTide").OnServerEvent:Connect(function(player)
-		StardustService.collect(player)
+		StardustService.collect(player, true)
 	end)
 
 	-- accrual tick
