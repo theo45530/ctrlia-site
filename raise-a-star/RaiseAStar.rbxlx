@@ -833,6 +833,30 @@ local WorldBuilder = require(script.WorldBuilder)
 -- 1) network surface must exist before clients ask for it
 Remotes.init()
 
+-- 1b) BUILD THE WORLD FIRST so there is always a floor under spawning players,
+-- even if a later service errors. Then a per-spawn safety net drops the character
+-- onto the island so nobody can fall into the void from a timing race.
+local ISLAND_SPAWN = CFrame.new(0, 6, 20)
+pcall(WorldBuilder.build)
+
+local function placeOnIsland(character: Model)
+	local root = character:WaitForChild("HumanoidRootPart", 5) :: BasePart?
+	if root then
+		task.wait(0.1) -- let default spawn finish, then override
+		root.CFrame = ISLAND_SPAWN
+	end
+end
+local function watchSpawns(player: Player)
+	player.CharacterAdded:Connect(placeOnIsland)
+	if player.Character then
+		task.spawn(placeOnIsland, player.Character)
+	end
+end
+Players.PlayerAdded:Connect(watchSpawns)
+for _, p in ipairs(Players:GetPlayers()) do
+	task.spawn(watchSpawns, p)
+end
+
 -- 2) start services
 PlayerData.start()
 StardustService.start()
@@ -856,9 +880,6 @@ StardustService.setCollectHook(function(player)
 	QuestService.bump(player, "collects", 1)
 end)
 HatchService.setLuckResolver(Multipliers.luck)
-
--- 4) build the world
-WorldBuilder.build()
 
 -- 5) full snapshot on demand
 Remotes.func("GetProfile").OnServerInvoke = function(player)
